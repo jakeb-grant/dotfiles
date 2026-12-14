@@ -1,0 +1,55 @@
+// clips.strand: the launcher's Clipboard page (Alt+C), drawn in the launcher
+// (launcher.strand): what was copied, newest first, the one selected whole beside
+// the list. The launcher reads what is here as clips.found_clips and
+// clips.picked_clip.
+
+let mono = island.mono
+
+export let found_clips = clipboard.history.fuzzy(launcher.query, e => e.text)
+
+export let picked_clip: ClipboardEntry? = launcher.view == clips ? found_clips.skip(launcher.sel).first?.item : null
+
+component ClipRow(m: Match<ClipboardEntry>) {
+  Row {
+    on activate { m.item.copy(); launcher.open = false }
+    if m.item.image != null {
+      Glyph "image"
+      image m.item.image ?? "" { width: 48; height: 28; fit: cover; shrink: 0; radius: 4 }
+      spacer {}
+    } else {
+      Glyph "content_paste"
+      text m.item.text.replace("\n", " ") { color: $fg; marks: m.ranges; mark_color: $accent; grow: 1; ellipsis: end }
+    }
+  }
+}
+
+// the entry whole: an image as it is, a text as far as it fits
+component ClipPane(e: ClipboardEntry?) {
+  Pane {
+    if e == null {
+      Big "content_paste" { tint: $fg.alpha(0.3) }
+      Detail "Nothing copied yet"
+    } else if e?.image != null {
+      box { height: 200; radius: 8; clip: true; bg: $fg.alpha(0.04); justify: center; align: center
+        image e?.image ?? "" { width: 100%; height: 200; fit: contain }
+      }
+      Detail join(" · ", "Image", bytes(e?.size ?? 0), "copied " + copied_at(e?.time))
+    } else {
+      box { radius: 8; pad: 12, 14; bg: $fg.alpha(0.04); max_height: 200; clip: true
+        text e?.text ?? "" { color: $fg; max_lines: 10; ellipsis: end; font: mono 12px 500 }
+      }
+      Detail join(" · ", num((e?.text ?? "").len, 0) + " characters",
+        num((e?.text ?? "").split("\n").len, 0) + " lines", "copied " + copied_at(e?.time))
+      row { gap: 8; Do "Enter" { what: "copy" } }
+    }
+  }
+}
+
+fn copied_at(t: Date?) -> text {
+  (t?.format("%F") ?? "") == clock.format("%F") ? "at " + short_time(t) : "on " + short_time(t)
+}
+
+// a time today as 14:05, an earlier one as its day
+fn short_time(t: Date?) -> text {
+  t == null ? "" : (t?.format("%F") ?? "") == clock.format("%F") ? t?.format("%H:%M") ?? "" : t?.format("%d %b") ?? ""
+}

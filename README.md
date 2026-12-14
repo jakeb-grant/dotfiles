@@ -52,12 +52,16 @@ dot_config/
 ├── hypr/               # Hyprland window manager + hypridle + hyprlock (fallback)
 ├── strand/             # Desktop shell (Strand)
 │   ├── island.strand       # The island: workspaces, status, clock, OSD, polkit prompt
-│   ├── launcher.strand     # Launcher: apps, Wi-Fi, Bluetooth, sound, themes, wallpapers, power…
+│   ├── launcher.strand     # Launcher: apps, Wi-Fi, Bluetooth, sound, media, tray, power…
+│   ├── launcher/           # Its pages with files of their own: themes and wallpapers,
+│   │                       #   keys, workspaces, notifications, clipboard, drives (volumes)
 │   ├── lock.strand         # Lock screen (answers loginctl lock-session)
 │   ├── monitors.strand     # Monitor profiles, the launcher's Displays page
 │   ├── notify.strand       # Notification server
 │   ├── record.strand       # Screen recording (wf-recorder)
-│   ├── upkeep.strand       # Upkeep: updates, installed, orphans, search, Arch news, firmware
+│   ├── ui.strand           # The rows, keycaps and pane titles every window shares
+│   ├── upkeep.strand       # Upkeep: updates, installed, orphans, search
+│   ├── upkeep/             # Its News and Firmware tabs
 │   └── vm.strand           # Windows VM start-up on the island
 ├── kitty/              # Terminal emulator + a colour theme per palette; launch-actions
 │                       #   opens folders handed to it (the system folder handler) in Yazi

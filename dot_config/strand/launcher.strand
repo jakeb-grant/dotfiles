@@ -10,59 +10,20 @@
 // drives and tray). A Bluetooth device asking for a PIN or a code to confirm
 // opens it on the Bluetooth page, the question in place of the search, and a
 // Thunderbolt device waiting to be allowed on the Thunderbolt page.
+//
+// Six pages live in launcher/ (themes, keys, spaces, notes, clips and volumes, the
+// Drives page): their services, lists, rows and panes, read here as
+// themes.found_themes and so on. They read the launcher as launcher.view, query,
+// sel, is_sum, problem, notice, open, list_w and pane_box_w, which are exported for
+// them (and so reach the command line too). The pages whose keys this panel handles
+// most, and Wi-Fi and Bluetooth, whose password and PIN are never exported, stay
+// here. The rows, keycaps and pane titles every window shares are in ui.strand.
 
 permit exec "qalc", "sh", "theme-switch", "kitty", "bolt-devices", "boltctl"
 action calc(q: text) -> text ["qalc", "-t", q]
 
-// themes: theme-switch's own list, each with its palette, accent and variant
-// (`--list --json`), read every minute while shown, and the one in use, as
-// theme-switch writes it
-type Theme {
-  slug: text; name: text; colors: [color]; dark: bool?
-  base: color?; crust: color?; mantle: color?; surface0: color?; surface1: color?; surface2: color?
-  overlay0: color?; subtext0: color?; text: color?; accent: color?; lavender: color?; mauve: color?
-  red: color?; peach: color?; yellow: color?; green: color?; teal: color?; blue: color?; pink: color?
-}
-service palettes from poll ["theme-switch", "--list", "--json"] every 60s {
-  all: [Theme]
-}
-service in_use from file "~/.config/palette/active.json" { _name: text? }
-let theme_slug = palettes.all.find(t => t.name == (in_use._name ?? ""))?.slug ?? ""
-action put_theme(slug: text) ["theme-switch", slug]
-
-// wallpapers: those wallpapers.json gives the theme in use (every one, for a theme
-// it doesn't know), drawn by awww. A set puts its images on the monitors left to
-// right, round again when there are more monitors. `defaults` names the one a
-// theme switch picks (a wallpaper's file or a set's name) for the palettes listed.
-type Wall { file: text?; name: text?; images: [text]; palettes: [text] }
-type WallDefault { palettes: [text]; file: text }
-service walls from file "~/.config/wallpapers/wallpapers.json" {
-  wallpapers: [Wall]; sets: [Wall]; defaults: [WallDefault]
-}
-// It fails (`wall.error`) when awww does, for any monitor.
-action wall(files: text, outputs: text) ["sh", "-c",
-  "d=\"$HOME/.config/wallpapers\"; outputs=$2; set -- $1; t='--transition-type center --transition-duration 1 --transition-fps 60'; if [ $# -eq 1 ]; then awww img \"$d/$1\" $t || exit 1; else for m in $outputs; do f=$1; shift; set -- \"$@\" \"$f\"; awww img \"$d/$f\" --outputs \"$m\" $t & done; for p in $(jobs -p); do wait $p || exit 1; done; fi",
-  "sh", files, outputs]
 // a mounted drive opened in Yazi, in the terminal
 action browse(dir: path) ["kitty", "-1", "yazi", dir]
-
-// the monitors by name, left to right (Strand gives them in layout order)
-let monitor_names = screens.all.map(s => s.name).join(" ")
-// what each monitor shows now, asked again after each change (`tick`)
-action on_screen(tick: int) -> text ["sh", "-c", "awww query", "sh", tick]
-
-// the compositor's keys: Hyprland's binds, each described "Group: what it does" in
-// hyprland.lua, grouped, binds sharing a description as one line and each line's
-// keys by modifier (1 to 0 as one range, the arrows in order); one without a
-// description goes under Other, by what it does. Read while the Keys page shows.
-type KeyCombo { mods: [text]; keys: [text] }
-type KeyLine { group: text; label: text; combos: [KeyCombo] }
-type KeyGroup { name: text; binds: [KeyLine] }
-service keybinds from poll ["sh", "-c", "hyprctl binds -j | jq -c \"$1\"", "sh",
-  "def bit(n): ((. / n) | floor) % 2 == 1; def mods: [if bit(64) then \"Super\" else empty end, if bit(4) then \"Ctrl\" else empty end, if bit(8) then \"Alt\" else empty end, if bit(1) then \"Shift\" else empty end]; def pretty: {\"comma\": \",\", \"period\": \".\", \"equal\": \"=\", \"minus\": \"−\", \"Return\": \"Enter\", \"Print\": \"PrtSc\", \"left\": \"←\", \"right\": \"→\", \"up\": \"↑\", \"down\": \"↓\", \"mouse_down\": \"Scroll ↓\", \"mouse_up\": \"Scroll ↑\", \"mouse:272\": \"Drag\", \"mouse:273\": \"Right drag\", \"XF86AudioRaiseVolume\": \"Vol +\", \"XF86AudioLowerVolume\": \"Vol −\", \"XF86AudioMute\": \"Mute\", \"XF86AudioMicMute\": \"Mic\", \"XF86AudioPlay\": \"Play\", \"XF86AudioPause\": \"Pause\", \"XF86AudioNext\": \"Next\", \"XF86AudioPrev\": \"Prev\", \"XF86MonBrightnessUp\": \"Bright +\", \"XF86MonBrightnessDown\": \"Bright −\"}[.] // .; def order: [\"Tab\", \"←\", \"→\", \"↑\", \"↓\", \"=\", \"−\", \"Vol +\", \"Vol −\", \"Bright +\", \"Bright −\", \"Play\", \"Pause\"] as $o | sort_by(. as $k | ($o | index($k)) // 99); def squash: if length == 10 and all(test(\"^[0-9]$\")) then [\"1–0\"] elif (unique | length) == 4 and (unique - [\"←\", \"→\", \"↑\", \"↓\"] | length) == 0 then [\"←→↑↓\"] else unique | order end; def known: [\"Shell\", \"Apps\", \"Windows\", \"Arrange\", \"Workspaces\", \"Sound\", \"Screen\"]; [ to_entries[] | .key as $at | .value | select((.key | startswith(\"switch:\")) | not) | select(.submap == \"\") | (if .description != \"\" and (.description | contains(\": \")) then .description else \"Other: \" + ((.dispatcher | capture(\"\\\\((?<d>[^)]*)\\\\)\").d // \"bind\") | gsub(\"_\"; \" \")) end) as $d | {at: $at, group: ($d | split(\": \")[0]), label: ($d | split(\": \")[1:] | join(\": \")), mods: (.modmask | mods), key: (.key | pretty)} ] | group_by([.group, .label]) | map({at: (map(.at) | min), group: .[0].group, label: .[0].label, combos: (group_by(.mods | join(\"+\")) | sort_by([(.[0].key | test(\"Scroll|Drag|drag\")), (.[0].mods | length)]) | map({mods: .[0].mods, keys: (map(.key) | squash)}))}) | sort_by(.at) | map(del(.at)) | . as $lines | (map(.group) | unique) as $gs | ((known | map(select(. as $g | $gs | index($g)))) + ($gs - known - [\"Other\"]) + (if $gs | index(\"Other\") then [\"Other\"] else [] end)) as $names | {groups: ($names | map(. as $g | {name: $g, binds: ($lines | map(select(.group == $g)))})), all: ($names | map(. as $g | $lines | map(select(.group == $g))) | add // [])}"] every 30s {
-  groups: [KeyGroup]
-  all: [KeyLine]
-}
 
 // Thunderbolt: bolt's devices as one JSON line, again on every change
 // (~/.local/bin/bolt-devices); bolt's own methods allow one always or forget it;
@@ -106,11 +67,11 @@ type Command { id: text; name: text; glyph: text }
 // a page: its row at home, its name over the search, its icon and Alt letter in the hint row
 type Page { view: View; name: text; glyph: text; letter: text }
 
-state view: View = home
-state query = ""
+export state view: View = home
+export state query = ""
 state armed = ""                // the power command that needs one more Enter
 state lock_next = false         // Lock chosen: it locks once the launcher has closed, so the lock's still is without it
-state problem = ""              // the last thing that failed, shown in the hint row
+export state problem = ""              // the last thing that failed, shown in the hint row
 state asking = ""               // the Wi-Fi network whose password is being typed
 state secret = ""               // that password, only ever sent to the network
 state tried = ""                // the network last joined with a password: a failure asks again
@@ -118,13 +79,9 @@ state naming = false            // a hidden network's name is being typed
 state hidden_name = ""          // that name
 state hidden = false            // `asking` is a hidden network: joined by name, a password optional
 state typed_pin = ""            // a Bluetooth device's PIN or passkey, only ever sent to its request
-state switching = ""            // the theme theme-switch is putting on
 state results_at = 0            // the selected row, for the preview beside the list
 let wash = island.is_dark ? 1.0 : 2.0  // the selection's accent wash
-state wall_tick = 0             // counts wallpaper changes, so what is shown is asked again
-state applying = ""             // the wallpaper awww is putting up
-state ejecting = ""             // the drive being made safe to remove
-state notice = ""              // the last thing that went well, shown in the hint row
+export state notice = ""              // the last thing that went well, shown in the hint row
 state naming_what = ""          // "profile" (saving it), "rename", or the Thunderbolt device being named
 state new_name = ""             // and that name
 state renamed_from = ""         // and the profile being renamed
@@ -140,9 +97,9 @@ let corner   = island.corner   // the island's corners, kept as it grows: only i
 let sans = island.sans         // names and prose
 let mono = island.mono         // numbers, times, sizes, code, keys
 let box_w    = island.island_w
-let pane_box_w = 960           // the box on a page with a preview beside its list
-let list_w   = 380             // and that list
-let row_h    = 36
+export let pane_box_w = 960           // the box on a page with a preview beside its list
+export let list_w   = 380             // and that list
+let row_h    = ui.row_h
 let rows     = 8
 let hint_h   = 28
 let hint_fade = 140ms          // the page's keys and the pages' letters, crossfading on Alt
@@ -192,15 +149,11 @@ fn available(p: Page) -> bool {
 let open_pages = pages.filter(p => available(p))
 
 // a query starting with `=` is a sum for qalc, whatever the view
-let is_sum = query.starts_with("=")
+export let is_sum = query.starts_with("=")
 let sum = query.slice(1).trim()
 let answer = calc(sum)
 
 let hits = apps.search(query)
-// the workspaces in use, by number (a scratch one's is below zero), each found by
-// what is on it
-let found_spaces = workspaces.all.filter(ws => ws.id > 0 && (ws.occupied || ws.active)).sort_by(ws => ws.id)
-  .fuzzy(query, ws => join(" ", ws.name, join(" ", ws.windows.map(w => join(" ", w.app?.name ?? w.app_id, w.title)))))
 let found_powers = powers.fuzzy(query, c => c.name)
 let found_parts = open_pages.fuzzy(query, p => p.name)
 // home search: apps first, but a page whose name starts with what's typed comes
@@ -231,7 +184,6 @@ let mic_asleep = (bt_modes.find(p => p.active)?.name ?? "").starts_with("a2dp")
 let show_profile = power.available && power.profiles.len > 0 && query == ""
 let show_battery = battery.present && query == ""
 let power_top = (show_profile ? 1 : 0) + (show_battery ? 1 : 0)
-let found_drives = drives.all.fuzzy(query, d => join(" ", d.name, join(" ", d.volumes.map(v => v.label ?? ""))))
 // the tray: its apps, or the menu of the one opened (a submenu one deep), without
 // its separators
 let found_tray = tray.items.fuzzy(query, i => join(" ", i.title, i.tooltip))
@@ -241,15 +193,6 @@ let tray_entries = (tray_sub != null ? (tray_item?.menu?.items ?? []).find(e => 
 let found_entries = tray_entries.fuzzy(query, e => e.label)
 let picked_tray: TrayItem? = view == tray_list && tray_item == null && !is_sum ? found_tray.skip(sel).first?.item : null
 let picked_entry: TrayMenuItem? = tray_item != null && sel >= 1 && !is_sum ? found_entries.skip(sel - 1).first?.item : null
-let found_clips = clipboard.history.fuzzy(query, e => e.text)
-let found_notes = notifications.all.reverse().fuzzy(query, n => join(" ", n.app.name, n.summary, n.body))
-let note_rows = 2               // the Notifications page's switches, above its notifications
-let found_themes = palettes.all.fuzzy(query, t => t.name)
-let suit_walls = walls.wallpapers.filter(w => suits(w.palettes))
-let suit_sets = walls.sets.filter(w => suits(w.palettes))
-let found_walls = suit_walls.fuzzy(query, w => wall_name(w))
-let found_sets = suit_sets.fuzzy(query, w => wall_name(w))
-let showing = on_screen(wall_tick) ?? ""
 // Media: every player, the playing first; the card beside the list shows the
 // one selected, and a row after them sets the leading player's own volume
 let found_players = media.players.sort_by(p => p.playing ? 0 : 1).fuzzy(query, p => join(" ", p.name, p.title ?? "", p.artist ?? ""))
@@ -263,35 +206,7 @@ let seek_step = 15s              // Shift and an arrow, or the card's buttons
 // (a pane only where the selected row holds more than the row can show, and it's
 // judged before acting on it; elsewhere the rows carry it)
 let has_pane = !is_sum && (view == spaces || view == displays || view == media_list || view == wall_list || view == theme_list || view == clips || view == notes || view == keys_list)
-let sel = results_at
-let picked_wall: Wall? = view != wall_list ? null
-  : sel < found_walls.len ? found_walls.skip(sel).first?.item
-  : found_sets.skip(sel - found_walls.len).first?.item
-let picked_clip: ClipboardEntry? = view == clips ? found_clips.skip(sel).first?.item : null
-let picked_space: Workspace? = view == spaces ? found_spaces.skip(sel).first?.item : null
-// the Keys page: with no search its groups; with one, the lines that match, the
-// pane showing the group of the one selected
-let keys_on = view == keys_list && !is_sum
-let found_keys = keybinds.all.fuzzy(query, b => join(" ", b.label, b.group, b.combos.map(c => c.mods.join(" ") + " " + c.keys.join(" ")).join(" ")))
-let picked_line: KeyLine? = keys_on && query != "" ? found_keys.skip(sel).first?.item : null
-let picked_group: KeyGroup? = !keys_on ? null
-  : query == "" ? keybinds.groups.skip(sel).first
-  : keybinds.groups.find(g => g.name == (picked_line?.group ?? ""))
-let picked_note: Notification? = view == notes && sel >= note_rows ? found_notes.skip(sel - note_rows).first?.item : null
-// the theme moved over on the Themes page, and the one being put on: the whole
-// shell takes its colours (island.strand reads it), Esc or leaving puts them back
-let theme_at = found_themes.index_of(m => m.item.slug == theme_slug) ?? 0
-let peek_theme: Theme? = open && view == theme_list && !is_sum ? found_themes.skip(sel).first?.item : null
-export let peek: Theme? = switching != "" ? palettes.all.find(t => t.slug == switching) : peek_theme
-// the wallpaper that theme would bring: the one up now if it suits it, else its own
-let peek_slug = peek_theme?.slug ?? ""
-let peek_default = wall_default(peek_slug)
-let peek_walls = walls.wallpapers.filter(w => suits_for(w.palettes, peek_slug))
-let peek_sets = walls.sets.filter(w => suits_for(w.palettes, peek_slug))
-let up_now = showing.split("\n").filter(l => l.contains("image: ")).map(l => l.slice((l.index_of("image: ") ?? 0) + 7))
-let peek_up = peek_walls.find(w => shows(w, showing)) ?? peek_sets.find(w => shows(w, showing))
-let peek_wall = peek_up ?? peek_walls.find(w => w.file == peek_default) ?? peek_sets.find(w => w.name == peek_default)
-  ?? peek_walls.first ?? peek_sets.first
+export let sel = results_at
 let found_docks = docks.sort_by(d => d.uid == newest_tb && waiting.contains(d.uid) ? 0 : waiting.contains(d.uid) ? 1 : 2)
   .fuzzy(query, d => d.label)
 let picked_dock: Bolt? = view == bolt_list && !is_sum ? found_docks.skip(sel).first?.item : null
@@ -346,12 +261,6 @@ let hit_list = hits.value ?? []
 let picked_hit: Hit? = is_sum ? null : view == app_list ? hit_list.skip(sel).first
   : view == home && query != "" && sel >= lead_parts.len ? hit_list.skip(sel - lead_parts.len).first : null
 let picked_win: Window? = picked_hit != null ? windows.all.find(w => w.app?.id == (picked_hit?.app?.id ?? "")) : null
-// the filesystem selected on the Drives page: each drive's filesystems, then its Eject row
-type VolPick { left: int; vol: Volume? }
-let picked_volume: Volume? = view != drives_list || is_sum ? null : found_drives.reduce(VolPick(left: sel, vol: null), (a, m) =>
-  a.vol != null || a.left < 0 ? a
-    : a.left < m.item.volumes.len ? VolPick(left: -1, vol: m.item.volumes.skip(a.left).first)
-    : VolPick(left: a.left - m.item.volumes.len - (m.item.can_eject ? 1 : 0), vol: null)).vol
 
 on change apps_key { if open && view == app_list { open = false } else { view = app_list; open = true } }
 on change spaces_key { if open && view == spaces { open = false } else { view = spaces; open = true } }
@@ -370,7 +279,6 @@ on change walls_key { if open && view == wall_list { open = false } else { view 
 on change displays_key { if open && view == displays { open = false } else { view = displays; open = true } }
 on change bolt_key { if open && view == bolt_list { open = false } else { view = bolt_list; open = true } }
 
-on change switching after 15s { switching = "" }
 on change armed after 3s { armed = "" }
 on change notice after 4s { notice = "" }
 
@@ -383,27 +291,6 @@ on change menu_up?.id {
   }
 }
 on change tray_leave after 300ms { if tray_leave != "" { tray_leave = ""; open = false } }
-// a wallpaper put up: what each monitor shows is asked again; one that failed says why
-on change wall.running { if !wall.running { applying = ""; wall_tick += 1 } }
-on change wall.error { if wall.error != null { problem = wall.error ?? "" } }
-
-// a theme switched, here or by theme-switch anywhere: a wallpaper that doesn't
-// suit it gives way to the one wallpapers.json names for it, else the first that
-// suits it
-on change theme_slug {
-  if theme_slug == switching { switching = "" }
-  let now = theme_slug != "" ? await on_screen(wall_tick) : ""
-  let fits = suit_walls.any(w => shows(w, now)) || suit_sets.any(w => shows(w, now))
-  if theme_slug != "" && !fits {
-    let named = wall_default(theme_slug)
-    let w = suit_walls.find(x => x.file == named) ?? suit_sets.find(x => x.name == named)
-      ?? suit_walls.first ?? suit_sets.first ?? Wall()
-    if w.file != null || w.name != null {
-      applying = wall_name(w)
-      wall(w.file ?? w.images.join(" "), monitor_names)
-    }
-  }
-}
 
 // a device pairing asks something: the launcher opens on the Bluetooth page to ask it
 let pairing = bluetooth.request != null
@@ -460,11 +347,6 @@ on change view {
   }
 }
 on bluetooth.failed(address, error) { problem = error }
-on drives.failed(device, error) { problem = device + ": " + error; if device == ejecting { ejecting = "" } }
-// the drive being ejected gone: say it may be pulled out
-on change drives.all.len {
-  if ejecting != "" && !drives.all.any(d => d.device == ejecting) { notice = "Safe to remove"; ejecting = "" }
-}
 on clipboard.failed(action, error) { problem = error }
 
 panel Launcher {
@@ -569,11 +451,11 @@ panel Launcher {
   }
   // on the Notifications page: Delete clears the selected one, Alt and a number
   // presses one of its buttons
-  when picked_note != null {
-    on key "delete" { picked_note?.dismiss() }
-    on key "alt+1" { picked_note?.actions?.first?.invoke() }
-    on key "alt+2" { picked_note?.actions?.skip(1)?.first?.invoke() }
-    on key "alt+3" { picked_note?.actions?.skip(2)?.first?.invoke() }
+  when notes.picked_note != null {
+    on key "delete" { notes.picked_note?.dismiss() }
+    on key "alt+1" { notes.picked_note?.actions?.first?.invoke() }
+    on key "alt+2" { notes.picked_note?.actions?.skip(1)?.first?.invoke() }
+    on key "alt+3" { notes.picked_note?.actions?.skip(2)?.first?.invoke() }
   }
   // on the Bluetooth page: Delete forgets the selected device
   when picked_bt != null {
@@ -584,12 +466,12 @@ panel Launcher {
     on key "shift+return" { picked_win?.focus(); open = false }
   }
   // on the Drives page: → opens a mounted filesystem in Yazi
-  when picked_volume?.mounted ?? false {
-    on key "right" { browse(picked_volume?.path ?? ""); open = false }
+  when volumes.picked_volume?.mounted ?? false {
+    on key "right" { browse(volumes.picked_volume?.path ?? ""); open = false }
   }
   // on the Clipboard page: Delete removes the selected entry from the history
-  when picked_clip != null && !is_sum {
-    on key "delete" { picked_clip?.remove() }
+  when clips.picked_clip != null && !is_sum {
+    on key "delete" { clips.picked_clip?.remove() }
   }
   on key "alt+p" { view = power }
   on key "alt+y" { view = displays }
@@ -814,7 +696,7 @@ panel Launcher {
       // the island follows
       list { id: results; height: rows * row_h; shrink: 0; wrap: true
         width: has_pane ? list_w : box_w
-        selected_index: view == theme_list ? theme_at : view == media_list ? media_at : view == displays ? row_at : null
+        selected_index: view == theme_list ? themes.theme_at : view == media_list ? media_at : view == displays ? row_at : null
         if is_sum { SumRow {} }
         else {
           if view == home && query == "" {
@@ -828,11 +710,11 @@ panel Launcher {
             for m in late_parts key m.item.letter { Part m.item }
             for m in found_rec key m.item.id { RecordRow {} }
             for m in found_upkeep key m.item.id { UpkeepRow {} }
-            for m in found_spaces key m.item.id { SpaceRow m }
+            for m in spaces.found_spaces key m.item.id { SpaceRow m }
             for m in found_powers key m.item.id { PowerRow m }
           }
           if view == app_list { for h in hits { AppRow h } }
-          if view == spaces { for m in found_spaces key m.item.id { SpaceRow m } }
+          if view == spaces { for m in spaces.found_spaces key m.item.id { SpaceRow m } }
           if view == wifi {
             WifiSwitch {}
             if network.wifi {
@@ -857,11 +739,11 @@ panel Launcher {
             for m in found_sources key m.item.id { SourceRow m }
             if audio.sources.len > 1 { for m in found_recording key m.item.id { RecordingRow m } }
           }
-          if view == clips { for m in found_clips key m.item.id { ClipRow m } }
+          if view == clips { for m in clips.found_clips key m.item.id { ClipRow m } }
           if view == notes {
             DndSwitch {}
             ClearRow {}
-            for m in found_notes key m.item.id { NoteRow m }
+            for m in notes.found_notes key m.item.id { NoteRow m }
           }
           if view == power {
             if show_profile { ProfileSwitch {} }
@@ -869,14 +751,14 @@ panel Launcher {
             for m in found_powers key m.item.id { PowerRow m }
             if query == "" { AwakeSwitch {} }
           }
-          if view == theme_list { for m in found_themes key m.item.slug { ThemeRow m } }
+          if view == theme_list { for m in themes.found_themes key m.item.slug { ThemeRow m } }
           if view == wall_list {
-            for m in found_walls key m.item.file { WallRow m }
-            for m in found_sets key m.item.name { WallRow m }
+            for m in themes.found_walls key m.item.file { WallRow m }
+            for m in themes.found_sets key m.item.name { WallRow m }
           }
           if view == keys_list {
             if query == "" { for g in keybinds.groups key g.name { KeyGroupRow g } }
-            else { for m in found_keys key m.item.group + m.item.label { KeyRow m } }
+            else { for m in keys.found_keys key m.item.group + m.item.label { KeyRow m } }
             if keybinds.groups.len == 0 && query == "" { Row { Glyph "keyboard"; text "No keys from Hyprland" { color: $fg.alpha(0.5); grow: 1 } } }
           }
           if view == media_list {
@@ -906,7 +788,7 @@ panel Launcher {
           if view == drives_list {
             if drives.all.len == 0 && query == "" { NoDrives {} }
             // each drive's filesystems, then the drive itself to eject
-            for m in found_drives key m.item.device {
+            for m in volumes.found_drives key m.item.device {
               for v in m.item.volumes key v.device { VolumeRow v }
               if m.item.can_eject { EjectRow m.item }
             }
@@ -916,13 +798,13 @@ panel Launcher {
       }
       if has_pane {
         box { width: 1; height: rows * row_h; shrink: 0; bg: $fg.alpha(0.06) }
-        if view == wall_list && picked_wall != null { WallPane picked_wall ?? Wall() }
-        if view == theme_list && peek_theme != null { ThemePane peek_theme ?? palettes.all.first ?? Theme(slug: "", name: "") }
-        if view == clips { ClipPane picked_clip }
-        if view == spaces { SpacePane picked_space }
-        if view == notes { NotePane picked_note }
+        if view == wall_list && themes.picked_wall != null { WallPane themes.picked_wall ?? Wall() }
+        if view == theme_list && themes.peek_theme != null { ThemePane themes.peek_theme ?? palettes.all.first ?? Theme(slug: "", name: "") }
+        if view == clips { ClipPane clips.picked_clip }
+        if view == spaces { SpacePane spaces.picked_space }
+        if view == notes { NotePane notes.picked_note }
         if view == media_list { MediaPane picked_player ?? lead_player }
-        if view == keys_list { KeyPane picked_group }
+        if view == keys_list { KeyPane keys.picked_group }
         if view == displays { SetupPane {} }
       }
       }
@@ -970,8 +852,8 @@ panel Launcher {
           }
           if picked_dock?.status == "connected" && !(picked_dock?.stored ?? false) { Hint "⇧ Enter" { what: "once" } }
           if (picked_dock?.stored ?? false) && naming_what == "" { Hint "Del" { what: "forget" }; Hint "F2" { what: "name" } }
-          if picked_volume?.mounted ?? false { Hint "→" { what: "open" } }
-          if view == clips && picked_clip != null { Hint "Del" { what: "remove" } }
+          if volumes.picked_volume?.mounted ?? false { Hint "→" { what: "open" } }
+          if view == clips && clips.picked_clip != null { Hint "Del" { what: "remove" } }
           if view == sound && !is_sum { Hint "← →" { what: "level" } }
           if picked_player != null { Hint "← →" { what: "track" }; if picked_player?.can_seek_by ?? false { Hint "⇧ ← →" { what: "15 s" } } }
           if on_pvol { Hint "← →" { what: "level" } }
@@ -1014,7 +896,7 @@ fn enter_does(ap: AccessPoint?, at: int) -> text {
     : view == media_list ? (picked_player == null ? "" : (picked_player?.playing ?? false) ? "pause" : "play")
     : view == tray_list ? (tray_item == null ? "open" : at == 0 ? "back" : entry_does(picked_entry))
     : view == notes ? (at == 0 ? (notifications.dnd ? "turn off" : "turn on") : at == 1 ? "clear all"
-        : picked_note != null && !(picked_note?.can_activate ?? false) ? "clear" : "open")
+        : notes.picked_note != null && !(notes.picked_note?.can_activate ?? false) ? "clear" : "open")
     : "open"
 }
 
@@ -1028,7 +910,7 @@ fn home_does(at: int) -> text {
     : at < lead_parts.len + hit_list.len + late_parts.len ? "open"
     : at < upto_rec ? rec
     : at < upto_rec + found_upkeep.len ? "open"
-    : at < upto_rec + found_upkeep.len + found_spaces.len ? "go"
+    : at < upto_rec + found_upkeep.len + spaces.found_spaces.len ? "go"
     : "run"
 }
 
@@ -1053,19 +935,6 @@ fn asked_does(k: BluetoothRequestKind?) -> text {
   k == service ? "allow" : k == display ? "" : "pair"
 }
 
-component Hint(key: text, what: text) {
-  row { gap: 5; shrink: 0; align: center
-    Cap key
-    text what { color: $fg.alpha(0.5); font: sans 11px 500 }
-  }
-}
-
-// a key as a small keycap
-component Cap(key: text) {
-  text key { color: $fg.alpha(0.75); font: mono 10px 700; height: 16; pad: 0, 4; radius: 4; shrink: 0
-    border: 1, $fg.alpha(0.18); align: center }
-}
-
 // one part's letter in the hint row, after its icon (its row's at home): Alt
 // and it, or a click, goes there
 component Jump(letter: text, glyph: text, to: View) {
@@ -1074,41 +943,6 @@ component Jump(letter: text, glyph: text, to: View) {
     text glyph { font: "Material Symbols Rounded" 15; color: (view == to ? $accent : j.hover ? $fg.alpha(0.85) : $fg.alpha(0.55)) }
     text letter { color: (view == to ? $accent : $fg.alpha(0.8)); font: mono 10px 700 }
   }
-}
-
-// a row; the selection is drawn under the list, gliding. The selected row's
-// content steps right off the rail, and a Glyph in it takes the accent
-component Row {
-  row { height: row_h; pad: 0, 14; gap: 10; align: center; cursor: pointer
-    color: $fg.alpha(0.65)
-    when hover { bg: $fg.alpha(0.04) }
-    when selected { color: $accent; x: 4 }
-    slot
-  }
-}
-
-// `on`: something in use, connected or switched on, in the accent
-component Glyph(name: text, on: bool = false) {
-  text name { width: 20; shrink: 0; font: "Material Symbols Rounded" 18
-    when on { color: $accent }
-  }
-}
-
-// a number, a time or a size: the mono face, quiet
-component Num(t: text, w: length = 0) {
-  text t { color: $fg.alpha(0.5); shrink: 0; font: mono 12px 500; align: end
-    when w > 0 { width: w }
-  }
-}
-
-// a level as a short bar: signal, battery
-component Bar(v: float, tint: color = $fg.alpha(0.55)) {
-  meter { value: clamp(v, 0, 1); width: 44; height: 4; radius: full; shrink: 0; track: $fg.alpha(0.1); color: tint }
-}
-
-// what a row says at its right end
-component Aside(what: text) {
-  text what { color: $fg.alpha(0.45); shrink: 0 }
 }
 
 component Part(p: Page) {
@@ -1195,37 +1029,6 @@ component AppRow(h: Hit) {
     text h.app.name { color: $fg; marks: h.ranges; mark_color: $accent; shrink: 0 }
     text h.app.comment ?? "" { color: $fg.alpha(0.45); grow: 1; ellipsis: end; font: sans 12px 400 }
     if win != null { Aside "on " + num(win?.workspace ?? 0, 0) }
-  }
-}
-
-// a workspace: its number, the apps on it, what its main window shows, and its
-// monitor among yours; the one you're on in the accent
-component SpaceRow(m: Match<Workspace>) {
-  let ws = m.item
-  let main = ws.windows.find(w => w.focused) ?? ws.windows.first
-  Row {
-    on activate { ws.focus(); open = false }
-    text ws.name { width: 22; height: 20; radius: 5; shrink: 0; align: center; font: mono 12px 700
-      color: ws.focused ? $accent : $fg.alpha(0.7)
-      bg: ws.focused ? $accent.alpha(0.18) : $fg.alpha(0.06) }
-    // room for three icons, so the titles line up
-    row { gap: 4; width: 62; shrink: 0; align: center
-      for w in ws.windows.take(3) key w.id { image w.icon { size: 18; shrink: 0 } }
-    }
-    text main?.title ?? "Empty" { color: main == null ? $fg.alpha(0.4) : $fg; grow: 1; ellipsis: end }
-    if ws.windows.len > 3 { Num "+" + num(ws.windows.len - 3, 0) }
-    Monitors ws.screen { lit: ws.active }
-  }
-}
-
-// your monitors left to right as small tiles, `screen` lit: brighter while the
-// workspace is the one it shows
-component Monitors(screen: text, lit: bool = false) {
-  row { gap: 2; shrink: 0; align: center
-    for s in screens.all key s.name {
-      box { width: 9; height: 6; radius: 1.5; shrink: 0
-        bg: s.name != screen ? $fg.alpha(0.14) : lit ? $accent : $fg.alpha(0.5) }
-    }
   }
 }
 
@@ -1431,20 +1234,6 @@ fn dev_glyph(d: AudioDevice, or: text) -> text {
     : d.description.contains("HDMI") || d.description.contains("DisplayPort") ? "tv" : or
 }
 
-component ClipRow(m: Match<ClipboardEntry>) {
-  Row {
-    on activate { m.item.copy(); open = false }
-    if m.item.image != null {
-      Glyph "image"
-      image m.item.image ?? "" { width: 48; height: 28; fit: cover; shrink: 0; radius: 4 }
-      spacer {}
-    } else {
-      Glyph "content_paste"
-      text m.item.text.replace("\n", " ") { color: $fg; marks: m.ranges; mark_color: $accent; grow: 1; ellipsis: end }
-    }
-  }
-}
-
 // Lock goes once the launcher has closed; the others ask for Enter again within three seconds, the
 // time left draining under the ask
 component PowerRow(m: Match<Command>) {
@@ -1524,42 +1313,6 @@ fn profile_name(p: PowerProfile) -> text {
 
 fn profile_glyph(p: PowerProfile) -> text {
   p == power_saver ? "eco" : p == performance ? "bolt" : "balance"
-}
-
-// a filesystem on a drive plugged in: Enter mounts it, or unmounts it; mounted,
-// how full it is
-component VolumeRow(v: Volume) {
-  let fs = disk.all.find(f => f.path == (v.path ?? ""))
-  Row {
-    on activate { problem = ""; if v.mounted { v.unmount() } else { v.mount() } }
-    Glyph v.mounted ? "folder_open" : "folder" { on: v.mounted }
-    text v.label ?? v.device { color: $fg; shrink: 0 }
-    text v.mounted ? (v.path ?? "mounted") : "not mounted" { color: $fg.alpha(0.4); grow: 1; ellipsis: end; font: mono 11px 500 }
-    if fs != null {
-      Num bytes(fs?.used ?? 0) + " of " + bytes(fs?.total ?? 0)
-      Bar fs?.usage ?? 0 { tint: (fs?.usage ?? 0) > 0.9 ? $red : $accent }
-    } else {
-      Num bytes(v.size)
-    }
-  }
-}
-
-// a drive: Enter unmounts everything on it and makes it safe to pull out
-component EjectRow(d: Drive) {
-  Row {
-    on activate { problem = ""; ejecting = d.device; d.eject() }
-    Glyph ejecting == d.device ? "hourglass_top" : "eject"
-    text "Eject " + d.name { color: $fg; grow: 1; ellipsis: end }
-    Aside ejecting == d.device ? "ejecting" : d.volumes.any(v => v.mounted) ? "unmounts, then ejects" : ""
-    Num bytes(d.size)
-  }
-}
-
-component NoDrives {
-  Row {
-    Glyph "usb_off"
-    text "No drives plugged in" { color: $fg.alpha(0.5); grow: 1 }
-  }
 }
 
 // a tray app: Enter is its own click (an app that is only a menu opens it here);
@@ -1734,435 +1487,12 @@ component AwakeSwitch {
   }
 }
 
-component DndSwitch {
-  Row {
-    on activate { notifications.dnd = !notifications.dnd }
-    Glyph notifications.dnd ? "notifications_off" : "notifications"
-    text "Do not disturb" { color: $fg; grow: 1 }
-    Aside notifications.dnd ? "on: only urgent ones show" : "off"
-  }
-}
-
-component ClearRow {
-  Row {
-    on activate { notifications.clear() }
-    Glyph "clear_all"
-    text "Clear all" { color: $fg; grow: 1 }
-    Aside notifications.count == 1 ? "1 kept" : num(notifications.count) + " kept"
-  }
-}
-
-// Enter opens it with its sender's default action, or clears it when there is none
-component NoteRow(m: Match<Notification>) {
-  Row { id: r
-    on activate {
-      let opens = m.item.can_activate
-      m.item.activate()
-      if opens { open = false }
-    }
-    // a critical one carries a red stripe at its start
-    box { width: 3; height: 18; radius: full; shrink: 0; bg: m.item.urgency == critical ? $red : $fg.alpha(0) }
-    if m.item.app.icon != "" { image m.item.app.icon { size: 18; shrink: 0 } } else { Glyph "notifications" }
-    text m.item.summary { color: $fg; marks: m.ranges; mark_color: $accent; shrink: 0; max_width: 150; ellipsis: end }
-    text m.item.body.replace("\n", " ") { color: $fg.alpha(0.45); grow: 1; ellipsis: end; markup: basic; font: sans 13px 400 }
-    Num when_of(m.item)
-  }
-}
-
-fn when_of(n: Notification) -> text {
-  n.time.format("%F") == clock.format("%F") ? n.time.format("%H:%M") : n.time.format("%d %b")
-}
-
-// a wallpaper suits the theme in use when wallpapers.json lists it, or `*`, or
-// a `prefix*` it starts with
-fn suits(palettes: [text]) -> bool { suits_for(palettes, theme_slug) }
-// the wallpaper wallpapers.json's `defaults` names for a theme: one listing it by
-// name, else by a `prefix*` it matches, else by `*`
-fn wall_default(slug: text) -> text {
-  (walls.defaults.find(d => d.palettes.any(p => p == slug))
-    ?? walls.defaults.find(d => d.palettes.any(p => p != "*" && suits_for([p], slug)))
-    ?? walls.defaults.find(d => d.palettes.any(p => p == "*")))?.file ?? ""
-}
-fn suits_for(palettes: [text], slug: text) -> bool {
-  slug == "" || palettes.any(p => p == "*" || p == slug
-    || (p.ends_with("*") && slug.starts_with(p.slice(0, -1))))
-}
-
-// a wallpaper's images: the one, or a set's
-fn wall_images(w: Wall) -> [text] { w.file != null ? [w.file ?? ""] : w.images }
-fn wall_paths(w: Wall) -> [text] { wall_images(w).map(i => "~/.config/wallpapers/" + i) }
-
-// in use, by what awww says each monitor shows (`now`): a wallpaper on every
-// monitor, or each of a set's images on one
-fn shows(w: Wall, now: text) -> bool {
-  let lines = now.split("\n").filter(l => l.trim() != "")
-  w.file != null
-    ? lines.len > 0 && lines.all(l => l.contains("/" + (w.file ?? "")))
-    : w.images.len > 0 && w.images.all(i => now.contains("/" + i))
-}
-
-// a wallpaper's name: a set's own, or the file's without its extension
-fn wall_name(w: Wall) -> text {
-  w.name ?? (w.file ?? "").replace(".png", "").replace(".jpg", "")
-}
-
-// a theme, and six of its colours
-component ThemeRow(m: Match<Theme>) {
-  let on = m.item.slug == theme_slug
-  Row {
-    on activate { if !on && switching == "" { problem = ""; switching = m.item.slug; put_theme(m.item.slug) } }
-    if on { Glyph "check" { on: true } } else {
-      row { width: 20; shrink: 0; justify: center
-        row { width: 14; height: 14; radius: full; clip: true; border: 1, $fg.alpha(0.2)
-          box { width: 7; height: 14; bg: m.item.base ?? $surface }
-          box { width: 7; height: 14; bg: m.item.accent ?? $accent }
-        }
-      }
-    }
-    text m.item.name { color: $fg; marks: m.ranges; mark_color: $accent; grow: 1; ellipsis: end }
-    if switching == m.item.slug { Aside "switching" } else if on { Aside "in use" }
-    row { gap: 4; shrink: 0; align: center
-      for c in m.item.colors.distinct() key c { box { width: 12; height: 12; radius: full; bg: c; border: 1, $fg.alpha(0.25) } }
-    }
-  }
-}
-
-// a wallpaper, or a set of them, each image small
-component WallRow(m: Match<Wall>) {
-  let w = m.item
-  let images = w.file != null ? [w.file ?? ""] : w.images
-  let on = shows(w, showing)
-  Row {
-    on activate {
-      if !on {
-        problem = ""
-        applying = wall_name(w)
-        wall(images.join(" "), monitor_names)
-      }
-    }
-    image "~/.config/wallpapers/" + (images.first ?? "") { width: 40; height: 24; radius: 4; fit: cover; clip: true }
-    text wall_name(w) { color: $fg; marks: m.ranges; mark_color: $accent; grow: 1; ellipsis: end }
-    if applying == wall_name(w) { Aside "applying" } else if on { Aside "in use" }
-    else if images.len > 1 { Aside "set of " + num(images.len, 0) }
-  }
-}
-
-// the preview beside the list: the selected wallpaper on your monitors
-component WallPane(w: Wall) {
-  let images = wall_images(w)
-  Pane {
-    Desk wall_paths(w)
-    Title wall_name(w)
-    Detail join(" · ", images.len > 1 ? "A set: one image on each monitor" : "One image on every monitor",
-      shows(w, showing) ? "in use" : null)
-  }
-}
-
-// the preview beside the list: the theme moved over (the whole shell is in its
-// colours while you're on it), the wallpaper it would bring, and its palette
-component ThemePane(t: Theme) {
-  let brings = peek_wall
-  let keeps = peek_up != null || brings == null
-  Pane {
-    Desk brings != null && !keeps ? wall_paths(brings ?? Wall()) : up_now
-    Title t.name
-    Detail join(" · ", (t.dark ?? true) ? "Dark" : "Light",
-      t.slug == theme_slug ? "in use"
-        : keeps ? "keeps your wallpaper" : "brings " + wall_name(brings ?? Wall()))
-    spacer {}
-    // its neutrals as one ramp, dark to light, then its accents
-    row { gap: 14; align: center
-      row { radius: 6; clip: true; shrink: 0; border: 1, $fg.alpha(0.12)
-        for c in [t.base, t.surface0, t.surface1, t.overlay0, t.subtext0, t.text].filter(c => c != null).distinct() key c {
-          box { width: 20; height: 20; bg: c ?? $fg }
-        }
-      }
-      row { gap: 6
-        for c in [t.red, t.peach, t.yellow, t.green, t.teal, t.blue, t.lavender, t.mauve, t.pink].filter(c => c != null).distinct() key c {
-          box { width: 18; height: 18; radius: full; bg: c ?? $fg }
-        }
-      }
-    }
-  }
-}
-
-// your monitors side by side, as wide as they are, each with the image it would
-// get (`images`, paths): a set's in turn, round again past its last
-component Desk(images: [text]) {
-  let total = max(screens.all.sum(s => s.width), 1)
-  let room = pane_box_w - list_w - 1 - 16 - 40 - (screens.all.len - 1) * 8
-  row { gap: 8; align: end; justify: center
-    for s in screens.all key s.name {
-      let i = screens.all.index_of(x => x.name == s.name) ?? 0
-      let w = room * s.width / total
-      col { gap: 5; shrink: 0; align: center
-        box { width: w; height: w * s.height / s.width; radius: 6; clip: true; shrink: 0
-          bg: $fg.alpha(0.06); border: 1, $fg.alpha(0.14)
-          shadow: 0 4px 12px $shadow.alpha(0.3)
-          if images.len > 0 {
-            image images.skip(i % images.len).first ?? "" { width: w; height: w * s.height / s.width; fit: cover }
-          }
-        }
-        text s.name { color: $fg.alpha(0.4); font: mono 10px 500 }
-      }
-    }
-  }
-}
-
-// the workspace moved over, as it is now: its monitor in proportion with the
-// wallpaper there, and each window live where it sits (the app's icon where the
-// compositor gives no picture)
-component SpacePane(ws: Workspace?) {
-  let s = screens.all.find(x => x.name == (ws?.screen ?? ""))
-  let sw = s?.width ?? 1920
-  let sh = s?.height ?? 1080
-  let fw = min(200 * sw / sh, pane_box_w - list_w - 1 - 16 - 40 - 150)
-  let k = fw / sw
-  let wins = ws?.windows ?? []
-  let line = showing.split("\n").find(l => l.contains(": " + (ws?.screen ?? "") + ":")) ?? ""
-  let wall_there = line.contains("image: ") ? line.slice((line.index_of("image: ") ?? 0) + 7) : ""
-  Pane {
-    if ws != null {
-      row { gap: 8; align: center
-        Caption join(" · ", "Workspace " + (ws?.name ?? ""),
-          (ws?.focused ?? false) ? "you're here" : (ws?.active ?? false) ? "on screen" : null)
-        spacer {}
-        Monitors ws?.screen ?? "" { lit: ws?.active ?? false }
-        Num ws?.screen ?? ""
-      }
-      row { gap: 16; align: start
-        stack { width: fw; height: fw * sh / sw; radius: 8; clip: true; shrink: 0
-          bg: $fg.alpha(0.06); border: 1, $fg.alpha(0.14); shadow: 0 4px 12px $shadow.alpha(0.3)
-          if wall_there != "" { image wall_there { width: fw; height: fw * sh / sw; fit: cover; opacity: 0.8 } }
-          for w in wins key w.id {
-            let i = wins.index_of(x => x.id == w.id) ?? 0
-            // no place from the compositor: side by side
-            let r = w.rect ?? Rect(x: sw * i / max(wins.len, 1) + 8, y: 8, width: sw / max(wins.len, 1) - 16, height: sh - 16)
-            WinTile w { x: r.x * k; y: r.y * k; wd: r.width * k; ht: r.height * k }
-          }
-          if wins.len == 0 {
-            col { width: fw; height: fw * sh / sw; justify: center; align: center
-              text "Empty" { color: $fg.alpha(0.6); font: sans 13px 600 }
-            }
-          }
-        }
-        // what is on it, by app
-        col { gap: 10; grow: 1; pad: 2, 0
-          if wins.len == 0 { Detail "Nothing open here" }
-          for w in wins.take(5) key w.id {
-            row { gap: 8; align: center
-              image w.icon { size: 16; shrink: 0 }
-              col { gap: 1; grow: 1
-                text w.app?.name ?? w.app_id { color: w.focused ? $accent : $fg; font: sans 12px 600; ellipsis: end }
-                text w.title { color: $fg.alpha(0.5); font: sans 11px 400; ellipsis: end }
-              }
-            }
-          }
-          if wins.len > 5 { Detail "and " + num(wins.len - 5, 0) + " more" }
-        }
-      }
-    }
-  }
-}
-
-// a window in a workspace's miniature: its picture over its app's icon
-component WinTile(w: Window, x: float, y: float, wd: float, ht: float) {
-  stack { x: x; y: y; width: wd; height: ht; radius: 5; clip: true; shrink: 0
-    bg: $surface_low; border: 1, w.focused ? $accent : $fg.alpha(0.2)
-    col { width: wd; height: ht; justify: center; align: center; gap: 4
-      image w.icon { size: clamp(ht * 0.3, 14, 40) }
-      text w.app?.name ?? w.app_id { color: $fg.alpha(0.6); font: sans 11px 500; max_width: wd - 8; ellipsis: end }
-    }
-    thumbnail w { width: wd; height: ht; fit: cover }
-  }
-}
-
-// the Keys page: a group, and a line of one
-component KeyGroupRow(g: KeyGroup) {
-  Row {
-    Glyph key_glyph(g.name)
-    text g.name { color: $fg; grow: 1 }
-    Num num(g.binds.len, 0)
-  }
-}
-
-component KeyRow(m: Match<KeyLine>) {
-  Row {
-    Glyph key_glyph(m.item.group)
-    text m.item.label { color: $fg; marks: m.ranges; mark_color: $accent; shrink: 1; ellipsis: end }
-    spacer {}
-    Aside m.item.group
-  }
-}
-
-fn key_glyph(group: text) -> text {
-  group == "Shell" ? "widgets" : group == "Apps" ? "apps" : group == "Windows" ? "web_asset"
-    : group == "Arrange" ? "drag_pan" : group == "Workspaces" ? "space_dashboard"
-    : group == "Sound" ? "volume_up" : group == "Screen" ? "desktop_windows" : "keyboard"
-}
-
-// a group's keys, a line each: what it does, then its keys as keycaps (a line
-// with more than one way to it, the ways apart by "or"); the line searched
-// for in the accent
-component KeyPane(g: KeyGroup?) {
-  Pane {
-    if g != null {
-      row { gap: 8; align: center
-        text key_glyph(g?.name ?? "") { font: "Material Symbols Rounded" 16; color: $accent; shrink: 0 }
-        Caption g?.name ?? ""
-        spacer {}
-        Num num(g?.binds?.len ?? 0, 0) + ((g?.binds?.len ?? 0) == 1 ? " key" : " keys")
-      }
-      col { gap: 2
-        for b in g?.binds ?? [] key b.label {
-          let lit = picked_line?.label == b.label
-          row { height: 27; pad: 0, 8; margin: 0, -8; gap: 10; align: center; radius: 7
-            bg: (lit ? $accent.alpha(0.12) : $fg.alpha(0))
-            text b.label { color: lit ? $accent : $fg.alpha(0.85); font: sans 13px 500; shrink: 1; ellipsis: end }
-            spacer {}
-            for c in b.combos key c.mods.join("+") + c.keys.join("/") {
-              if b.combos.index_of(x => x.mods.join("+") + x.keys.join("/") == c.mods.join("+") + c.keys.join("/")) != 0 {
-                text "or" { color: $fg.alpha(0.4); font: sans 11px 500; shrink: 0 }
-              }
-              row { gap: 4; shrink: 0; align: center
-                for m in c.mods key m { KeyCap m }
-                for k in c.keys key k {
-                  if c.keys.index_of(x => x == k) != 0 { text "/" { color: $fg.alpha(0.35); font: mono 11px 500 } }
-                  KeyCap k
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-// a key as a keycap: a little raised
-component KeyCap(k: text) {
-  text k { color: $fg.alpha(0.85); font: mono 11px 600; height: 22; min_width: 22; pad: 0, 7; radius: 6; shrink: 0
-    align: center; bg: $fg.alpha(0.07); border: 1, $fg.alpha(0.13); shadow: 0 1px 0 $fg.alpha(0.12) }
-}
-
 // the frame of every preview beside the list
 component Pane {
   col { grow: 1; height: rows * row_h - 16; margin: 8; pad: 18, 20; gap: 12; justify: start; clip: true
     radius: 10; bg: $surface_low; border: 1, $fg.alpha(0.05)
     slot
   }
-}
-
-component Title(t: text) {
-  text t { color: $fg; font: sans 20px 600; max_lines: 2; ellipsis: end }
-}
-
-// a pane's small top line: who, what kind
-component Caption(t: text) {
-  text t.upper() { color: $fg.alpha(0.5); font: sans 11px 600; ellipsis: end }
-}
-
-component Detail(t: text) {
-  text t { color: $fg.alpha(0.5); max_lines: 1; ellipsis: end }
-}
-
-component Big(glyph: text, tint: color = $accent) {
-  text glyph { font: "Material Symbols Rounded" 44; color: tint; shrink: 0 }
-}
-
-// a key and what it does, as a pill; a click does it too
-component Do(key: text, what: text) {
-  row { id: d; gap: 6; pad: 5, 10; radius: full; shrink: 0; align: center; cursor: pointer
-    bg: (d.hover ? $fg.alpha(0.12) : $fg.alpha(0.06)) ~ instant
-    text key { color: $fg.alpha(0.75); font: mono 10px 700 }
-    text what { color: $fg.alpha(0.65); font: sans 12px 500 }
-  }
-}
-
-// the entry whole: an image as it is, a text as far as it fits
-component ClipPane(e: ClipboardEntry?) {
-  Pane {
-    if e == null {
-      Big "content_paste" { tint: $fg.alpha(0.3) }
-      Detail "Nothing copied yet"
-    } else if e?.image != null {
-      box { height: 200; radius: 8; clip: true; bg: $fg.alpha(0.04); justify: center; align: center
-        image e?.image ?? "" { width: 100%; height: 200; fit: contain }
-      }
-      Detail join(" · ", "Image", bytes(e?.size ?? 0), "copied " + copied_at(e?.time))
-    } else {
-      box { radius: 8; pad: 12, 14; bg: $fg.alpha(0.04); max_height: 200; clip: true
-        text e?.text ?? "" { color: $fg; max_lines: 10; ellipsis: end; font: mono 12px 500 }
-      }
-      Detail join(" · ", num((e?.text ?? "").len, 0) + " characters",
-        num((e?.text ?? "").split("\n").len, 0) + " lines", "copied " + copied_at(e?.time))
-      row { gap: 8; Do "Enter" { what: "copy" } }
-    }
-  }
-}
-
-fn copied_at(t: Date?) -> text {
-  (t?.format("%F") ?? "") == clock.format("%F") ? "at " + short_time(t) : "on " + short_time(t)
-}
-
-// a time today as 14:05, an earlier one as its day
-fn short_time(t: Date?) -> text {
-  t == null ? "" : (t?.format("%F") ?? "") == clock.format("%F") ? t?.format("%H:%M") ?? "" : t?.format("%d %b") ?? ""
-}
-
-// a notification whole, read from the top: who sent it and when, all it says,
-// its buttons at the foot. With none selected, a line for each app.
-component NotePane(n: Notification?) {
-  let senders = notifications.all.reverse().map(x => x.app.name).distinct().take(5)
-  Pane {
-    if n == null {
-      Caption notifications.dnd ? "Do not disturb · only urgent ones pop up" : "Notifications"
-      if notifications.all.len == 0 {
-        Title "All clear"
-      } else {
-        for a in senders key a {
-          let newest = notifications.all.reverse().find(x => x.app.name == a)
-          row { gap: 10; align: center; height: 26
-            if (newest?.app?.icon ?? "") != "" { image newest?.app?.icon ?? "" { size: 16; shrink: 0 } }
-            text a { color: $fg; shrink: 0; font: sans 13px 600 }
-            Num num(notifications.all.count(x => x.app.name == a), 0)
-            text newest?.summary ?? "" { color: $fg.alpha(0.55); grow: 1; ellipsis: end; font: sans 13px 400 }
-          }
-        }
-      }
-    } else {
-      row { gap: 8; align: center
-        if (n?.app?.icon ?? "") != "" { image n?.app?.icon ?? "" { size: 16; shrink: 0 } }
-        Caption n?.app?.name ?? ""
-        spacer {}
-        Num short_time(n?.time)
-      }
-      row { gap: 14; align: start
-        col { gap: 8; grow: 1
-          Title n?.summary ?? ""
-          text n?.body ?? "" { color: $fg.alpha(0.8); markup: basic; max_lines: 6; ellipsis: end; font: sans 14px 400 }
-        }
-        if n?.image != null { image n?.image ?? "" { size: 72; radius: 8; fit: cover; shrink: 0 } }
-      }
-      if n?.progress != null { meter { value: n?.progress ?? 0; height: 4; radius: full; track: $fg.alpha(0.1) } }
-      spacer {}
-      row { gap: 8; wrap: true
-        for a in (n?.actions ?? []).take(3) key a.id {
-          Do "Alt+" + num(((n?.actions ?? []).index_of(b => b.id == a.id) ?? 0) + 1) { what: a.label; on click { a.invoke() } }
-        }
-        Do "Del" { what: "clear"; on click { n?.dismiss() } }
-      }
-    }
-  }
-}
-
-// the symbol for a device's kind, from its icon name
-fn kind_glyph(icon: text) -> text {
-  icon.contains("headset") || icon.contains("headphone") ? "headphones"
-    : icon.contains("keyboard") ? "keyboard" : icon.contains("mouse") ? "mouse"
-    : icon.contains("phone") ? "smartphone" : icon.contains("speaker") || icon.contains("audio") ? "speaker"
-    : icon.contains("gaming") || icon.contains("joystick") ? "sports_esports"
-    : icon.contains("computer") ? "computer" : "bluetooth"
 }
 
 // the Displays page: the set's profiles, the one up lit and its default marked,

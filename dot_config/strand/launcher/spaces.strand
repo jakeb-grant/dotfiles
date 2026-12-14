@@ -1,0 +1,114 @@
+// spaces.strand: the launcher's Workspaces page (Alt+W), drawn in the launcher
+// (launcher.strand): the workspaces in use, each with its monitor and its windows,
+// and the one selected drawn beside the list as it is now, its windows live where
+// they sit over the wallpaper there. The launcher reads what is here as
+// spaces.found_spaces (also found from Home) and spaces.picked_space.
+
+let sans = island.sans
+let mono = island.mono
+
+// the workspaces in use, by number (a scratch one's is below zero), each found by
+// what is on it
+export let found_spaces = workspaces.all.filter(ws => ws.id > 0 && (ws.occupied || ws.active)).sort_by(ws => ws.id)
+  .fuzzy(launcher.query, ws => join(" ", ws.name, join(" ", ws.windows.map(w => join(" ", w.app?.name ?? w.app_id, w.title)))))
+
+export let picked_space: Workspace? = launcher.view == spaces ? found_spaces.skip(launcher.sel).first?.item : null
+
+// a workspace: its number, the apps on it, what its main window shows, and its
+// monitor among yours; the one you're on in the accent
+component SpaceRow(m: Match<Workspace>) {
+  let ws = m.item
+  let main = ws.windows.find(w => w.focused) ?? ws.windows.first
+  Row {
+    on activate { ws.focus(); launcher.open = false }
+    text ws.name { width: 22; height: 20; radius: 5; shrink: 0; align: center; font: mono 12px 700
+      color: ws.focused ? $accent : $fg.alpha(0.7)
+      bg: ws.focused ? $accent.alpha(0.18) : $fg.alpha(0.06) }
+    // room for three icons, so the titles line up
+    row { gap: 4; width: 62; shrink: 0; align: center
+      for w in ws.windows.take(3) key w.id { image w.icon { size: 18; shrink: 0 } }
+    }
+    text main?.title ?? "Empty" { color: main == null ? $fg.alpha(0.4) : $fg; grow: 1; ellipsis: end }
+    if ws.windows.len > 3 { Num "+" + num(ws.windows.len - 3, 0) }
+    Monitors ws.screen { lit: ws.active }
+  }
+}
+
+// your monitors left to right as small tiles, `screen` lit: brighter while the
+// workspace is the one it shows
+component Monitors(screen: text, lit: bool = false) {
+  row { gap: 2; shrink: 0; align: center
+    for s in screens.all key s.name {
+      box { width: 9; height: 6; radius: 1.5; shrink: 0
+        bg: s.name != screen ? $fg.alpha(0.14) : lit ? $accent : $fg.alpha(0.5) }
+    }
+  }
+}
+
+// the workspace moved over, as it is now: its monitor in proportion with the
+// wallpaper there, and each window live where it sits (the app's icon where the
+// compositor gives no picture)
+component SpacePane(ws: Workspace?) {
+  let s = screens.all.find(x => x.name == (ws?.screen ?? ""))
+  let sw = s?.width ?? 1920
+  let sh = s?.height ?? 1080
+  let fw = min(200 * sw / sh, launcher.pane_box_w - launcher.list_w - 1 - 16 - 40 - 150)
+  let k = fw / sw
+  let wins = ws?.windows ?? []
+  let line = themes.showing.split("\n").find(l => l.contains(": " + (ws?.screen ?? "") + ":")) ?? ""
+  let wall_there = line.contains("image: ") ? line.slice((line.index_of("image: ") ?? 0) + 7) : ""
+  Pane {
+    if ws != null {
+      row { gap: 8; align: center
+        Caption join(" · ", "Workspace " + (ws?.name ?? ""),
+          (ws?.focused ?? false) ? "you're here" : (ws?.active ?? false) ? "on screen" : null)
+        spacer {}
+        Monitors ws?.screen ?? "" { lit: ws?.active ?? false }
+        Num ws?.screen ?? ""
+      }
+      row { gap: 16; align: start
+        stack { width: fw; height: fw * sh / sw; radius: 8; clip: true; shrink: 0
+          bg: $fg.alpha(0.06); border: 1, $fg.alpha(0.14); shadow: 0 4px 12px $shadow.alpha(0.3)
+          if wall_there != "" { image wall_there { width: fw; height: fw * sh / sw; fit: cover; opacity: 0.8 } }
+          for w in wins key w.id {
+            let i = wins.index_of(x => x.id == w.id) ?? 0
+            // no place from the compositor: side by side
+            let r = w.rect ?? Rect(x: sw * i / max(wins.len, 1) + 8, y: 8, width: sw / max(wins.len, 1) - 16, height: sh - 16)
+            WinTile w { x: r.x * k; y: r.y * k; wd: r.width * k; ht: r.height * k }
+          }
+          if wins.len == 0 {
+            col { width: fw; height: fw * sh / sw; justify: center; align: center
+              text "Empty" { color: $fg.alpha(0.6); font: sans 13px 600 }
+            }
+          }
+        }
+        // what is on it, by app
+        col { gap: 10; grow: 1; pad: 2, 0
+          if wins.len == 0 { Detail "Nothing open here" }
+          for w in wins.take(5) key w.id {
+            row { gap: 8; align: center
+              image w.icon { size: 16; shrink: 0 }
+              col { gap: 1; grow: 1
+                text w.app?.name ?? w.app_id { color: w.focused ? $accent : $fg; font: sans 12px 600; ellipsis: end }
+                text w.title { color: $fg.alpha(0.5); font: sans 11px 400; ellipsis: end }
+              }
+            }
+          }
+          if wins.len > 5 { Detail "and " + num(wins.len - 5, 0) + " more" }
+        }
+      }
+    }
+  }
+}
+
+// a window in a workspace's miniature: its picture over its app's icon
+component WinTile(w: Window, x: float, y: float, wd: float, ht: float) {
+  stack { x: x; y: y; width: wd; height: ht; radius: 5; clip: true; shrink: 0
+    bg: $surface_low; border: 1, w.focused ? $accent : $fg.alpha(0.2)
+    col { width: wd; height: ht; justify: center; align: center; gap: 4
+      image w.icon { size: clamp(ht * 0.3, 14, 40) }
+      text w.app?.name ?? w.app_id { color: $fg.alpha(0.6); font: sans 11px 500; max_width: wd - 8; ellipsis: end }
+    }
+    thumbnail w { width: wd; height: ht; fit: cover }
+  }
+}

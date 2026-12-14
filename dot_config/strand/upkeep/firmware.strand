@@ -1,0 +1,94 @@
+// firmware.strand: Upkeep's Firmware tab, drawn in Upkeep's window (upkeep.strand):
+// the devices fwupd can update, each with the releases newer than the firmware it
+// runs, their rows, and the selected one's pane. upkeep-tx reads them (`upkeep-tx
+// firmware`) and updates them (`upkeep-tx run fw-update`), both asked for from
+// upkeep.strand, which reads what is here as firmware.devs, firmware.ups and so on.
+
+let sans = island.sans
+let mono = island.mono
+let no_text: [text] = []
+
+// the firmware fwupd can update, each device with the releases newer than it runs: upkeep-tx
+// refreshes fwupd's metadata (a download only once it is a day old, so a refresh can take as
+// long as checkupdates) and writes them to ~/.cache/upkeep/firmware.json, a failed read
+// keeping the last list
+action fw_check() ["upkeep-tx", "firmware"]
+type FwRel { version: text; created: Date?; urgency: text; summary: text; notes: text; size: int }
+type FwDev { id: text; name: text; vendor: text; version: text; summary: text; plugin: text
+  flags: [text]; problems: [text]; state: int; error: text?; releases: [FwRel] }
+service fw from file "~/.cache/upkeep/firmware.json" { devices: [FwDev]; fail: text? }
+
+// the firmware: those with an update to install first, then those waiting for a restart,
+// each by name. One installed but not yet active keeps its old version, and fwupd its
+// release as newer, until the laptop restarts: no update waiting, nor one to install again
+export let devs = fw.devices.sort_by(d => (fw_open(d) ? "0 " : fw_later(d) ? "1 " : "2 ") + d.name.lower())
+export let ups = devs.filter(d => fw_open(d))
+export let fail: text? = fw.fail ?? reason(fw_check.error)
+let no_rels: [FwRel] = []
+export let no_dev = FwDev(id: "", name: "", vendor: "", version: "", summary: "", plugin: "", flags: no_text, problems: no_text,
+  state: 0, releases: no_rels)
+// fwupd's update states: 1 pending and 4 needing a restart (installed, to finish as the laptop
+// restarts), 3 failed and 5 failed for now
+fn fw_later(d: FwDev) -> bool { d.state == 1 || d.state == 4 || d.problems.contains("update-pending") }
+fn fw_failed(d: FwDev) -> bool { d.state == 3 || d.state == 5 }
+// a newer release, and none installed waiting for a restart
+fn fw_open(d: FwDev) -> bool { d.releases.len > 0 && !fw_later(d) }
+// fwupd won't update it on battery (its problem says so only once the list is read again)
+fn fw_unplugged(d: FwDev) -> bool { d.flags.contains("require-ac") && battery.on_battery }
+fn fw_note(d: FwDev) -> text? {
+  fw_later(d) ? "restart to finish" : fw_failed(d) ? "last update failed"
+    : fw_open(d) && fw_unplugged(d) ? "needs the charger" : null
+}
+
+// a device's key is "f " and fwupd's DEVICE-ID, which an update is asked for by
+export let items = devs.map(d => Item(key: "f " + d.id, name: d.name, ver: d.version, new: d.releases.first?.version, aur: false,
+  inst: fw_later(d), repo: d.vendor, desc: d.summary, note: fw_note(d)))
+// a device row with an update to install
+fn fw_wants(i: Item) -> bool { (i.new ?? "") != "" && !(i.inst ?? false) }
+
+// a device's firmware: what it runs, its newest release and what that brings, and what
+// stands in the way of installing it
+component FwPane(d: FwDev) {
+  let rel: FwRel? = d.releases.first
+  UpPane {
+    Caption join(" · ", d.vendor != "" ? d.vendor : null, fw_kind(d.plugin))
+    Title d.name
+    row { gap: 6; align: center; wrap: true
+      text d.version != "" ? d.version : "version unknown" { color: rel != null ? $fg.alpha(0.6) : $accent; font: mono 13px 600 }
+      if rel != null {
+        text "→" { color: $fg.alpha(0.4); font: mono 13px 500 }
+        text rel?.version ?? "" { color: $accent; font: mono 13px 600 }
+      }
+    }
+    if d.summary != "" { text d.summary { color: $fg.alpha(0.85); max_lines: 3; ellipsis: end } }
+    if fw_later(d) { Said "restart_alt" { what: "Its update is installed: it finishes when the laptop restarts"; tint: island.warn } }
+    if fw_failed(d) { Said "error" { what: "Its last update failed" + ((d.error ?? "") != "" ? ": " + (d.error ?? "") : ""); tint: $red } }
+    if fw_open(d) && fw_unplugged(d) { Said "power" { what: "Plug in the charger to update it: fwupd won't on battery"; tint: island.warn } }
+    if rel != null && d.flags.contains("needs-reboot") && !fw_later(d) {
+      Said "restart_alt" { what: "Installs while the laptop restarts"; tint: $fg.alpha(0.6) }
+    }
+    if rel == null {
+      Said "check_circle" { what: "Up to date: fwupd knows no newer firmware for it"; tint: $green }
+    } else {
+      col { gap: 7; margin: 6, 0, 0
+        Fact "Released" { v: rel?.created?.format("%b %-d, %Y") ?? "" }
+        Fact "Urgency" { v: rel?.urgency ?? "" }
+        Fact "Download" { v: (rel?.size ?? 0) > 0 ? size_text(rel?.size ?? 0) : "" }
+        Fact "Skips" { v: d.releases.len > 1 ? num(d.releases.len - 1, 0) + (d.releases.len == 2 ? " release" : " releases") + " between yours and it" : "" }
+      }
+      if (rel?.notes ?? "") != "" {
+        scroll { grow: 1; margin: 4, 0, 0
+          text rel?.notes ?? "" { markup: html; color: $fg.alpha(0.85); font: sans 13px 450 }
+        }
+      }
+    }
+  }
+}
+// what kind of firmware a fwupd plugin updates, where its name says little
+fn fw_kind(plugin: text) -> text? {
+  plugin.starts_with("uefi_db") || plugin == "uefi_kek" || plugin == "uefi_pk" ? "Secure Boot"
+    : plugin == "uefi_capsule" ? "UEFI" : plugin == "nvme" ? "NVMe" : plugin.starts_with("dell_dock") ? "dock" : null
+}
+fn size_text(b: int) -> text {
+  b >= 1000000 ? num(b / 1000000.0, 1) + " MB" : b >= 1000 ? num(b / 1000.0, 0) + " kB" : num(b, 0) + " B"
+}

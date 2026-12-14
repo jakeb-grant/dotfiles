@@ -1,0 +1,60 @@
+// volumes.strand: the launcher's Drives page (Alt+D, offered while a drive is
+// plugged in), drawn in the launcher (launcher.strand): each drive's filesystems,
+// Enter mounting or unmounting one, and the drive made safe to remove. Named
+// volumes since `drives` is Strand's service. The launcher reads what is here as
+// volumes.found_drives and volumes.picked_volume.
+
+let mono = island.mono
+
+state ejecting = ""             // the drive being made safe to remove
+
+export let found_drives = drives.all.fuzzy(launcher.query, d => join(" ", d.name, join(" ", d.volumes.map(v => v.label ?? ""))))
+
+// the filesystem selected on the Drives page: each drive's filesystems, then its Eject row
+type VolPick { left: int; vol: Volume? }
+export let picked_volume: Volume? = launcher.view != drives_list || launcher.is_sum ? null : found_drives.reduce(VolPick(left: launcher.sel, vol: null), (a, m) =>
+  a.vol != null || a.left < 0 ? a
+    : a.left < m.item.volumes.len ? VolPick(left: -1, vol: m.item.volumes.skip(a.left).first)
+    : VolPick(left: a.left - m.item.volumes.len - (m.item.can_eject ? 1 : 0), vol: null)).vol
+
+on drives.failed(device, error) { launcher.problem = device + ": " + error; if device == ejecting { ejecting = "" } }
+// the drive being ejected gone: say it may be pulled out
+on change drives.all.len {
+  if ejecting != "" && !drives.all.any(d => d.device == ejecting) { launcher.notice = "Safe to remove"; ejecting = "" }
+}
+
+// a filesystem on a drive plugged in: Enter mounts it, or unmounts it; mounted,
+// how full it is
+component VolumeRow(v: Volume) {
+  let fs = disk.all.find(f => f.path == (v.path ?? ""))
+  Row {
+    on activate { launcher.problem = ""; if v.mounted { v.unmount() } else { v.mount() } }
+    Glyph v.mounted ? "folder_open" : "folder" { on: v.mounted }
+    text v.label ?? v.device { color: $fg; shrink: 0 }
+    text v.mounted ? (v.path ?? "mounted") : "not mounted" { color: $fg.alpha(0.4); grow: 1; ellipsis: end; font: mono 11px 500 }
+    if fs != null {
+      Num bytes(fs?.used ?? 0) + " of " + bytes(fs?.total ?? 0)
+      Bar fs?.usage ?? 0 { tint: (fs?.usage ?? 0) > 0.9 ? $red : $accent }
+    } else {
+      Num bytes(v.size)
+    }
+  }
+}
+
+// a drive: Enter unmounts everything on it and makes it safe to pull out
+component EjectRow(d: Drive) {
+  Row {
+    on activate { launcher.problem = ""; ejecting = d.device; d.eject() }
+    Glyph ejecting == d.device ? "hourglass_top" : "eject"
+    text "Eject " + d.name { color: $fg; grow: 1; ellipsis: end }
+    Aside ejecting == d.device ? "ejecting" : d.volumes.any(v => v.mounted) ? "unmounts, then ejects" : ""
+    Num bytes(d.size)
+  }
+}
+
+component NoDrives {
+  Row {
+    Glyph "usb_off"
+    text "No drives plugged in" { color: $fg.alpha(0.5); grow: 1 }
+  }
+}

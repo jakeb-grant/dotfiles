@@ -60,7 +60,7 @@ chezmoi diff
 
 ## Desktop Shell
 
-Strand (https://strand.jacobgrant.dev) provides the island bar, launcher, notifications, lock screen and polkit password prompt: `dot_config/strand/*.strand`, started by `strand run` in Hyprland's autostart and bound with `strand toggle <file>.<key>`. A saved `.strand` file hot-reloads the running shell, so test a change on a copy (`strand check <dir>`) before `chezmoi apply`. Its feature list and parked Strand problems are in `docs/strand-shell/`.
+Strand (https://strand.jacobgrant.dev) provides the island bar, launcher, notifications, lock screen and polkit password prompt: `dot_config/strand/*.strand`, with some of the launcher's pages in `launcher/`, Upkeep's News and Firmware tabs in `upkeep/`, and what they share in `ui.strand`. Every `.strand` file up to three folders deep is one program with no imports; a file's private `let`/`state` is read elsewhere as `file.name` once it is `export`ed, and a file is named by its file name alone (`upkeep/news.strand` is `news`), which may not be a service's name if it exports. It is started by `strand run` in Hyprland's autostart and bound with `strand toggle <file>.<key>`. A saved `.strand` file hot-reloads the running shell, so test a change on a copy (`strand check <dir>`) before `chezmoi apply`. Its feature list and parked Strand problems are in `docs/strand-shell/`.
 
 Locking is Strand's (`lock.strand`): everything locks through `loginctl lock-session`, and Strand answers logind's request. hypridle starts hyprlock only while no `strand` process is running. Recovering from a lock screen that died is in `dot_config/hypr/README.md`.
 

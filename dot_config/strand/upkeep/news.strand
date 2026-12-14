@@ -1,0 +1,86 @@
+// news.strand: Upkeep's News tab, drawn in Upkeep's window (upkeep.strand): Arch's
+// news feed as stories, each marked when it asks for a hand before upgrading or names
+// a package installed by hand, their rows and the selected one's head. upkeep.strand
+// reads what is here as news.stories and so on, and keeps when the tab was last
+// looked at (news_seen), so the island's warning stays across restarts.
+
+let sans = island.sans
+let mono = island.mono
+let no_text: [text] = []
+
+// Arch's news; `mark` (a header) only makes a refresh ask again
+action feed(mark: text) -> Rss ["curl", "-sf", "-m", "9", "-H", mark, "https://archlinux.org/feeds/news/"]
+type Post { title: text; link: text; description: text?; creator: text?; pubDate: Date? }
+type Chan { item: [Post] }
+type Rss { channel: Chan }
+
+// the news, newest first: `!` asks for a hand before upgrading (upkeep's words, plain
+// substrings), `*` names something installed by hand (a word, or a dash-separated
+// start of one at least three long)
+type Story { link: text; title: text; html: text; by: text; when: Date?; alert: bool; rel: [text] }
+export let feed_r = feed(upkeep.mark)
+let alert_words = ["manual intervention", "action required", "immediately", "before upgrading", "require manual", "must be", "breaking change"]
+export let stories: [Story] = (feed_r.value?.channel?.item ?? []).map(p => story_of(p))
+fn story_of(p: Post) -> Story {
+  let hay = (p.title + " " + (p.description ?? "").plain(html)).lower()
+  Story(link: p.link, title: p.title, html: p.description ?? "", by: p.creator ?? "", when: p.pubDate,
+    alert: alert_words.any(w => hay.contains(w)),
+    rel: upkeep.explicit_names.filter(n => n.len >= 3 && starts(n.lower()).any(s => word_in(hay, s, 0))))
+}
+// "a-b-c" as "a", "a-b", "a-b-c", each at least three long
+fn starts(n: text) -> [text] {
+  n.split("-").reduce(no_text, (acc, part) => acc + [acc.len == 0 ? part : (acc.last ?? "") + "-" + part]).filter(s => s.len >= 3)
+}
+// `w` in `hay` as a word: no letter or digit before it, none and no dash after
+fn word_in(hay: text, w: text, from: int) -> bool {
+  let i = hay.slice(from).index_of(w)
+  i == null ? false
+    : edge_ok(hay, from + (i ?? 0), w.len) ? true
+    : word_in(hay, w, from + (i ?? 0) + 1)
+}
+fn edge_ok(hay: text, at: int, n: int) -> bool {
+  let after = hay.slice(at + n, at + n + 1)
+  !(at > 0 && alnum(hay.slice(at - 1, at))) && !alnum(after) && after != "-"
+}
+fn alnum(c: text) -> bool { c != "" && (c.lower() != c.upper() || "0123456789".contains(c)) }
+
+// how many ask for a hand, how many name a package of ours, and the newest's date
+export let attention = stories.count(s => s.alert)
+export let related = stories.count(s => s.rel.len > 0)
+export let newest: Date? = stories.first?.when
+
+// a news item: `!` it asks for a hand, `*` it names something installed by hand
+component NewsRow(s: Story) {
+  Row {
+    text s.alert ? "priority_high" : "" { width: 14; shrink: 0; font: "Material Symbols Rounded" 16; color: island.warn
+      tooltip: s.alert ? "Asks for a hand before upgrading" : "" }
+    text s.rel.len > 0 ? "inventory_2" : "" { width: 16; shrink: 0; font: "Material Symbols Rounded" 15; color: $blue
+      tooltip: s.rel.len > 0 ? "Names " + s.rel.join(", ") : "" }
+    text s.when?.format("%b %d") ?? "" { color: $fg.alpha(0.5); shrink: 0; width: 48; font: mono 12px 500 }
+    text s.title { color: s.alert ? island.warn : $fg; grow: 1; shrink: 1; ellipsis: end }
+    Aside s.by
+  }
+}
+
+// a news item's head: who and when, whether it asks for a hand, what installed it names
+component NewsHead(s: Story?) {
+  if s == null {
+    text "newspaper" { font: "Material Symbols Rounded" 40; color: $fg.alpha(0.25) }
+    text feed_r.error != null ? "Failed to fetch the news" : "Fetching Arch's news…" { color: $fg.alpha(0.5) }
+  } else {
+    Caption join(" · ", s?.by, s?.when?.format("%b %-d, %Y"))
+    Title s?.title ?? ""
+    if s?.alert ?? false {
+      row { gap: 6; align: center
+        text "priority_high" { font: "Material Symbols Rounded" 16; color: island.warn }
+        text "May need a hand before upgrading" { color: island.warn; font: sans 12px 600 }
+      }
+    }
+    if (s?.rel ?? []).len > 0 {
+      row { gap: 6; align: center; wrap: true
+        text "inventory_2" { font: "Material Symbols Rounded" 15; color: $blue }
+        for n in s?.rel ?? [] key n { Tag n }
+      }
+    }
+  }
+}

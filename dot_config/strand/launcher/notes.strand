@@ -1,0 +1,106 @@
+// notes.strand: the launcher's Notifications page (Alt+I), drawn in the launcher
+// (launcher.strand): do not disturb, Clear all, and every notification kept,
+// newest first, the one selected read whole beside the list. notify.strand shows
+// them as they come. The launcher reads what is here as notes.found_notes and
+// notes.picked_note.
+
+let sans = island.sans
+
+export let found_notes = notifications.all.reverse().fuzzy(launcher.query, n => join(" ", n.app.name, n.summary, n.body))
+let note_rows = 2               // the Notifications page's switches, above its notifications
+
+export let picked_note: Notification? = launcher.view == notes && launcher.sel >= note_rows ? found_notes.skip(launcher.sel - note_rows).first?.item : null
+
+component DndSwitch {
+  Row {
+    on activate { notifications.dnd = !notifications.dnd }
+    Glyph notifications.dnd ? "notifications_off" : "notifications"
+    text "Do not disturb" { color: $fg; grow: 1 }
+    Aside notifications.dnd ? "on: only urgent ones show" : "off"
+  }
+}
+
+component ClearRow {
+  Row {
+    on activate { notifications.clear() }
+    Glyph "clear_all"
+    text "Clear all" { color: $fg; grow: 1 }
+    Aside notifications.count == 1 ? "1 kept" : num(notifications.count) + " kept"
+  }
+}
+
+// Enter opens it with its sender's default action, or clears it when there is none
+component NoteRow(m: Match<Notification>) {
+  Row { id: r
+    on activate {
+      let opens = m.item.can_activate
+      m.item.activate()
+      if opens { launcher.open = false }
+    }
+    // a critical one carries a red stripe at its start
+    box { width: 3; height: 18; radius: full; shrink: 0; bg: m.item.urgency == critical ? $red : $fg.alpha(0) }
+    if m.item.app.icon != "" { image m.item.app.icon { size: 18; shrink: 0 } } else { Glyph "notifications" }
+    text m.item.summary { color: $fg; marks: m.ranges; mark_color: $accent; shrink: 0; max_width: 150; ellipsis: end }
+    text m.item.body.replace("\n", " ") { color: $fg.alpha(0.45); grow: 1; ellipsis: end; markup: basic; font: sans 13px 400 }
+    Num when_of(m.item)
+  }
+}
+
+fn when_of(n: Notification) -> text {
+  n.time.format("%F") == clock.format("%F") ? n.time.format("%H:%M") : n.time.format("%d %b")
+}
+
+// a notification whole, read from the top: who sent it and when, all it says,
+// its buttons at the foot. With none selected, a line for each app.
+component NotePane(n: Notification?) {
+  let senders = notifications.all.reverse().map(x => x.app.name).distinct().take(5)
+  Pane {
+    if n == null {
+      Caption notifications.dnd ? "Do not disturb · only urgent ones pop up" : "Notifications"
+      if notifications.all.len == 0 {
+        Title "All clear"
+      } else {
+        for a in senders key a {
+          let newest = notifications.all.reverse().find(x => x.app.name == a)
+          row { gap: 10; align: center; height: 26
+            if (newest?.app?.icon ?? "") != "" { image newest?.app?.icon ?? "" { size: 16; shrink: 0 } }
+            text a { color: $fg; shrink: 0; font: sans 13px 600 }
+            Num num(notifications.all.count(x => x.app.name == a), 0)
+            text newest?.summary ?? "" { color: $fg.alpha(0.55); grow: 1; ellipsis: end; font: sans 13px 400 }
+          }
+        }
+      }
+    } else {
+      row { gap: 8; align: center
+        if (n?.app?.icon ?? "") != "" { image n?.app?.icon ?? "" { size: 16; shrink: 0 } }
+        Caption n?.app?.name ?? ""
+        spacer {}
+        Num short_time(n?.time)
+      }
+      row { gap: 14; align: start
+        col { gap: 8; grow: 1
+          Title n?.summary ?? ""
+          text n?.body ?? "" { color: $fg.alpha(0.8); markup: basic; max_lines: 6; ellipsis: end; font: sans 14px 400 }
+        }
+        if n?.image != null { image n?.image ?? "" { size: 72; radius: 8; fit: cover; shrink: 0 } }
+      }
+      if n?.progress != null { meter { value: n?.progress ?? 0; height: 4; radius: full; track: $fg.alpha(0.1) } }
+      spacer {}
+      row { gap: 8; wrap: true
+        for a in (n?.actions ?? []).take(3) key a.id {
+          Do "Alt+" + num(((n?.actions ?? []).index_of(b => b.id == a.id) ?? 0) + 1) { what: a.label; on click { a.invoke() } }
+        }
+        Do "Del" { what: "clear"; on click { n?.dismiss() } }
+      }
+    }
+  }
+}
+
+// the symbol for a device's kind, from its icon name
+fn kind_glyph(icon: text) -> text {
+  icon.contains("headset") || icon.contains("headphone") ? "headphones"
+    : icon.contains("keyboard") ? "keyboard" : icon.contains("mouse") ? "mouse"
+    : icon.contains("phone") ? "smartphone" : icon.contains("speaker") || icon.contains("audio") ? "speaker"
+    : icon.contains("gaming") || icon.contains("joystick") ? "sports_esports"
+    : icon.contains("computer") ? "computer" : "bluetooth"
+}

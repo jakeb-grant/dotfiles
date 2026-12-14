@@ -1,0 +1,234 @@
+// themes.strand: the launcher's Themes (Alt+T) and Wallpapers (Alt+L) pages, drawn in
+// the launcher (launcher.strand): the themes theme-switch knows, the one picked
+// previewed beside the list with the wallpaper it would put up, and the wallpapers
+// that suit the theme in use, put up with awww. The launcher reads what is here as
+// themes.found_themes and so on, and the island reads themes.peek, the theme being
+// previewed or put on, to take its colours at once.
+
+let mono = island.mono
+
+// themes: theme-switch's own list, each with its palette, accent and variant
+// (`--list --json`), read every minute while shown, and the one in use, as
+// theme-switch writes it
+type Theme {
+  slug: text; name: text; colors: [color]; dark: bool?
+  base: color?; crust: color?; mantle: color?; surface0: color?; surface1: color?; surface2: color?
+  overlay0: color?; subtext0: color?; text: color?; accent: color?; lavender: color?; mauve: color?
+  red: color?; peach: color?; yellow: color?; green: color?; teal: color?; blue: color?; pink: color?
+}
+service palettes from poll ["theme-switch", "--list", "--json"] every 60s {
+  all: [Theme]
+}
+service in_use from file "~/.config/palette/active.json" { _name: text? }
+let theme_slug = palettes.all.find(t => t.name == (in_use._name ?? ""))?.slug ?? ""
+action put_theme(slug: text) ["theme-switch", slug]
+
+// wallpapers: those wallpapers.json gives the theme in use (every one, for a theme
+// it doesn't know), drawn by awww. A set puts its images on the monitors left to
+// right, round again when there are more monitors. `defaults` names the one a
+// theme switch picks (a wallpaper's file or a set's name) for the palettes listed.
+type Wall { file: text?; name: text?; images: [text]; palettes: [text] }
+type WallDefault { palettes: [text]; file: text }
+service walls from file "~/.config/wallpapers/wallpapers.json" {
+  wallpapers: [Wall]; sets: [Wall]; defaults: [WallDefault]
+}
+// It fails (`wall.error`) when awww does, for any monitor.
+action wall(files: text, outputs: text) ["sh", "-c",
+  "d=\"$HOME/.config/wallpapers\"; outputs=$2; set -- $1; t='--transition-type center --transition-duration 1 --transition-fps 60'; if [ $# -eq 1 ]; then awww img \"$d/$1\" $t || exit 1; else for m in $outputs; do f=$1; shift; set -- \"$@\" \"$f\"; awww img \"$d/$f\" --outputs \"$m\" $t & done; for p in $(jobs -p); do wait $p || exit 1; done; fi",
+  "sh", files, outputs]
+
+// the monitors by name, left to right (Strand gives them in layout order)
+let monitor_names = screens.all.map(s => s.name).join(" ")
+// what each monitor shows now, asked again after each change (`tick`)
+action on_screen(tick: int) -> text ["sh", "-c", "awww query", "sh", tick]
+
+state switching = ""            // the theme theme-switch is putting on
+
+state wall_tick = 0             // counts wallpaper changes, so what is shown is asked again
+state applying = ""             // the wallpaper awww is putting up
+
+export let found_themes = palettes.all.fuzzy(launcher.query, t => t.name)
+let suit_walls = walls.wallpapers.filter(w => suits(w.palettes))
+let suit_sets = walls.sets.filter(w => suits(w.palettes))
+export let found_walls = suit_walls.fuzzy(launcher.query, w => wall_name(w))
+export let found_sets = suit_sets.fuzzy(launcher.query, w => wall_name(w))
+export let showing = on_screen(wall_tick) ?? ""
+
+export let picked_wall: Wall? = launcher.view != wall_list ? null
+  : launcher.sel < found_walls.len ? found_walls.skip(launcher.sel).first?.item
+  : found_sets.skip(launcher.sel - found_walls.len).first?.item
+
+// the theme moved over on the Themes page, and the one being put on: the whole
+// shell takes its colours (island.strand reads it), Esc or leaving puts them back
+export let theme_at = found_themes.index_of(m => m.item.slug == theme_slug) ?? 0
+export let peek_theme: Theme? = launcher.open && launcher.view == theme_list && !launcher.is_sum ? found_themes.skip(launcher.sel).first?.item : null
+export let peek: Theme? = switching != "" ? palettes.all.find(t => t.slug == switching) : peek_theme
+// the wallpaper that theme would bring: the one up now if it suits it, else its own
+let peek_slug = peek_theme?.slug ?? ""
+let peek_default = wall_default(peek_slug)
+let peek_walls = walls.wallpapers.filter(w => suits_for(w.palettes, peek_slug))
+let peek_sets = walls.sets.filter(w => suits_for(w.palettes, peek_slug))
+let up_now = showing.split("\n").filter(l => l.contains("image: ")).map(l => l.slice((l.index_of("image: ") ?? 0) + 7))
+let peek_up = peek_walls.find(w => shows(w, showing)) ?? peek_sets.find(w => shows(w, showing))
+let peek_wall = peek_up ?? peek_walls.find(w => w.file == peek_default) ?? peek_sets.find(w => w.name == peek_default)
+  ?? peek_walls.first ?? peek_sets.first
+
+on change switching after 15s { switching = "" }
+
+// a wallpaper put up: what each monitor shows is asked again; one that failed says why
+on change wall.running { if !wall.running { applying = ""; wall_tick += 1 } }
+on change wall.error { if wall.error != null { launcher.problem = wall.error ?? "" } }
+
+// a theme switched, here or by theme-switch anywhere: a wallpaper that doesn't
+// suit it gives way to the one wallpapers.json names for it, else the first that
+// suits it
+on change theme_slug {
+  if theme_slug == switching { switching = "" }
+  let now = theme_slug != "" ? await on_screen(wall_tick) : ""
+  let fits = suit_walls.any(w => shows(w, now)) || suit_sets.any(w => shows(w, now))
+  if theme_slug != "" && !fits {
+    let named = wall_default(theme_slug)
+    let w = suit_walls.find(x => x.file == named) ?? suit_sets.find(x => x.name == named)
+      ?? suit_walls.first ?? suit_sets.first ?? Wall()
+    if w.file != null || w.name != null {
+      applying = wall_name(w)
+      wall(w.file ?? w.images.join(" "), monitor_names)
+    }
+  }
+}
+
+// a wallpaper suits the theme in use when wallpapers.json lists it, or `*`, or
+// a `prefix*` it starts with
+fn suits(palettes: [text]) -> bool { suits_for(palettes, theme_slug) }
+// the wallpaper wallpapers.json's `defaults` names for a theme: one listing it by
+// name, else by a `prefix*` it matches, else by `*`
+fn wall_default(slug: text) -> text {
+  (walls.defaults.find(d => d.palettes.any(p => p == slug))
+    ?? walls.defaults.find(d => d.palettes.any(p => p != "*" && suits_for([p], slug)))
+    ?? walls.defaults.find(d => d.palettes.any(p => p == "*")))?.file ?? ""
+}
+fn suits_for(palettes: [text], slug: text) -> bool {
+  slug == "" || palettes.any(p => p == "*" || p == slug
+    || (p.ends_with("*") && slug.starts_with(p.slice(0, -1))))
+}
+
+// a wallpaper's images: the one, or a set's
+fn wall_images(w: Wall) -> [text] { w.file != null ? [w.file ?? ""] : w.images }
+fn wall_paths(w: Wall) -> [text] { wall_images(w).map(i => "~/.config/wallpapers/" + i) }
+
+// in use, by what awww says each monitor shows (`now`): a wallpaper on every
+// monitor, or each of a set's images on one
+fn shows(w: Wall, now: text) -> bool {
+  let lines = now.split("\n").filter(l => l.trim() != "")
+  w.file != null
+    ? lines.len > 0 && lines.all(l => l.contains("/" + (w.file ?? "")))
+    : w.images.len > 0 && w.images.all(i => now.contains("/" + i))
+}
+
+// a wallpaper's name: a set's own, or the file's without its extension
+fn wall_name(w: Wall) -> text {
+  w.name ?? (w.file ?? "").replace(".png", "").replace(".jpg", "")
+}
+
+// a theme, and six of its colours
+component ThemeRow(m: Match<Theme>) {
+  let on = m.item.slug == theme_slug
+  Row {
+    on activate { if !on && switching == "" { launcher.problem = ""; switching = m.item.slug; put_theme(m.item.slug) } }
+    if on { Glyph "check" { on: true } } else {
+      row { width: 20; shrink: 0; justify: center
+        row { width: 14; height: 14; radius: full; clip: true; border: 1, $fg.alpha(0.2)
+          box { width: 7; height: 14; bg: m.item.base ?? $surface }
+          box { width: 7; height: 14; bg: m.item.accent ?? $accent }
+        }
+      }
+    }
+    text m.item.name { color: $fg; marks: m.ranges; mark_color: $accent; grow: 1; ellipsis: end }
+    if switching == m.item.slug { Aside "switching" } else if on { Aside "in use" }
+    row { gap: 4; shrink: 0; align: center
+      for c in m.item.colors.distinct() key c { box { width: 12; height: 12; radius: full; bg: c; border: 1, $fg.alpha(0.25) } }
+    }
+  }
+}
+
+// a wallpaper, or a set of them, each image small
+component WallRow(m: Match<Wall>) {
+  let w = m.item
+  let images = w.file != null ? [w.file ?? ""] : w.images
+  let on = shows(w, showing)
+  Row {
+    on activate {
+      if !on {
+        launcher.problem = ""
+        applying = wall_name(w)
+        wall(images.join(" "), monitor_names)
+      }
+    }
+    image "~/.config/wallpapers/" + (images.first ?? "") { width: 40; height: 24; radius: 4; fit: cover; clip: true }
+    text wall_name(w) { color: $fg; marks: m.ranges; mark_color: $accent; grow: 1; ellipsis: end }
+    if applying == wall_name(w) { Aside "applying" } else if on { Aside "in use" }
+    else if images.len > 1 { Aside "set of " + num(images.len, 0) }
+  }
+}
+
+// the preview beside the list: the selected wallpaper on your monitors
+component WallPane(w: Wall) {
+  let images = wall_images(w)
+  Pane {
+    Desk wall_paths(w)
+    Title wall_name(w)
+    Detail join(" · ", images.len > 1 ? "A set: one image on each monitor" : "One image on every monitor",
+      shows(w, showing) ? "in use" : null)
+  }
+}
+
+// the preview beside the list: the theme moved over (the whole shell is in its
+// colours while you're on it), the wallpaper it would bring, and its palette
+component ThemePane(t: Theme) {
+  let brings = peek_wall
+  let keeps = peek_up != null || brings == null
+  Pane {
+    Desk brings != null && !keeps ? wall_paths(brings ?? Wall()) : up_now
+    Title t.name
+    Detail join(" · ", (t.dark ?? true) ? "Dark" : "Light",
+      t.slug == theme_slug ? "in use"
+        : keeps ? "keeps your wallpaper" : "brings " + wall_name(brings ?? Wall()))
+    spacer {}
+    // its neutrals as one ramp, dark to light, then its accents
+    row { gap: 14; align: center
+      row { radius: 6; clip: true; shrink: 0; border: 1, $fg.alpha(0.12)
+        for c in [t.base, t.surface0, t.surface1, t.overlay0, t.subtext0, t.text].filter(c => c != null).distinct() key c {
+          box { width: 20; height: 20; bg: c ?? $fg }
+        }
+      }
+      row { gap: 6
+        for c in [t.red, t.peach, t.yellow, t.green, t.teal, t.blue, t.lavender, t.mauve, t.pink].filter(c => c != null).distinct() key c {
+          box { width: 18; height: 18; radius: full; bg: c ?? $fg }
+        }
+      }
+    }
+  }
+}
+
+// your monitors side by side, as wide as they are, each with the image it would
+// get (`images`, paths): a set's in turn, round again past its last
+component Desk(images: [text]) {
+  let total = max(screens.all.sum(s => s.width), 1)
+  let room = launcher.pane_box_w - launcher.list_w - 1 - 16 - 40 - (screens.all.len - 1) * 8
+  row { gap: 8; align: end; justify: center
+    for s in screens.all key s.name {
+      let i = screens.all.index_of(x => x.name == s.name) ?? 0
+      let w = room * s.width / total
+      col { gap: 5; shrink: 0; align: center
+        box { width: w; height: w * s.height / s.width; radius: 6; clip: true; shrink: 0
+          bg: $fg.alpha(0.06); border: 1, $fg.alpha(0.14)
+          shadow: 0 4px 12px $shadow.alpha(0.3)
+          if images.len > 0 {
+            image images.skip(i % images.len).first ?? "" { width: w; height: w * s.height / s.width; fit: cover }
+          }
+        }
+        text s.name { color: $fg.alpha(0.4); font: mono 10px 500 }
+      }
+    }
+  }
+}

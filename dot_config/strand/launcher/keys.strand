@@ -1,0 +1,97 @@
+// keys.strand: the launcher's Keys page (Alt+K), drawn in the launcher
+// (launcher.strand): Hyprland's key bindings by group, as hyprctl gives them, each
+// line what it does and its keys as keycaps, searched by either. The launcher reads
+// what is here as keys.found_keys and keys.picked_group.
+
+let sans = island.sans
+let mono = island.mono
+
+// the compositor's keys: Hyprland's binds, each described "Group: what it does" in
+// hyprland.lua, grouped, binds sharing a description as one line and each line's
+// keys by modifier (1 to 0 as one range, the arrows in order); one without a
+// description goes under Other, by what it does. Read while the Keys page shows.
+type KeyCombo { mods: [text]; keys: [text] }
+type KeyLine { group: text; label: text; combos: [KeyCombo] }
+type KeyGroup { name: text; binds: [KeyLine] }
+service keybinds from poll ["sh", "-c", "hyprctl binds -j | jq -c \"$1\"", "sh",
+  "def bit(n): ((. / n) | floor) % 2 == 1; def mods: [if bit(64) then \"Super\" else empty end, if bit(4) then \"Ctrl\" else empty end, if bit(8) then \"Alt\" else empty end, if bit(1) then \"Shift\" else empty end]; def pretty: {\"comma\": \",\", \"period\": \".\", \"equal\": \"=\", \"minus\": \"−\", \"Return\": \"Enter\", \"Print\": \"PrtSc\", \"left\": \"←\", \"right\": \"→\", \"up\": \"↑\", \"down\": \"↓\", \"mouse_down\": \"Scroll ↓\", \"mouse_up\": \"Scroll ↑\", \"mouse:272\": \"Drag\", \"mouse:273\": \"Right drag\", \"XF86AudioRaiseVolume\": \"Vol +\", \"XF86AudioLowerVolume\": \"Vol −\", \"XF86AudioMute\": \"Mute\", \"XF86AudioMicMute\": \"Mic\", \"XF86AudioPlay\": \"Play\", \"XF86AudioPause\": \"Pause\", \"XF86AudioNext\": \"Next\", \"XF86AudioPrev\": \"Prev\", \"XF86MonBrightnessUp\": \"Bright +\", \"XF86MonBrightnessDown\": \"Bright −\"}[.] // .; def order: [\"Tab\", \"←\", \"→\", \"↑\", \"↓\", \"=\", \"−\", \"Vol +\", \"Vol −\", \"Bright +\", \"Bright −\", \"Play\", \"Pause\"] as $o | sort_by(. as $k | ($o | index($k)) // 99); def squash: if length == 10 and all(test(\"^[0-9]$\")) then [\"1–0\"] elif (unique | length) == 4 and (unique - [\"←\", \"→\", \"↑\", \"↓\"] | length) == 0 then [\"←→↑↓\"] else unique | order end; def known: [\"Shell\", \"Apps\", \"Windows\", \"Arrange\", \"Workspaces\", \"Sound\", \"Screen\"]; [ to_entries[] | .key as $at | .value | select((.key | startswith(\"switch:\")) | not) | select(.submap == \"\") | (if .description != \"\" and (.description | contains(\": \")) then .description else \"Other: \" + ((.dispatcher | capture(\"\\\\((?<d>[^)]*)\\\\)\").d // \"bind\") | gsub(\"_\"; \" \")) end) as $d | {at: $at, group: ($d | split(\": \")[0]), label: ($d | split(\": \")[1:] | join(\": \")), mods: (.modmask | mods), key: (.key | pretty)} ] | group_by([.group, .label]) | map({at: (map(.at) | min), group: .[0].group, label: .[0].label, combos: (group_by(.mods | join(\"+\")) | sort_by([(.[0].key | test(\"Scroll|Drag|drag\")), (.[0].mods | length)]) | map({mods: .[0].mods, keys: (map(.key) | squash)}))}) | sort_by(.at) | map(del(.at)) | . as $lines | (map(.group) | unique) as $gs | ((known | map(select(. as $g | $gs | index($g)))) + ($gs - known - [\"Other\"]) + (if $gs | index(\"Other\") then [\"Other\"] else [] end)) as $names | {groups: ($names | map(. as $g | {name: $g, binds: ($lines | map(select(.group == $g)))})), all: ($names | map(. as $g | $lines | map(select(.group == $g))) | add // [])}"] every 30s {
+  groups: [KeyGroup]
+  all: [KeyLine]
+}
+
+// the Keys page: with no search its groups; with one, the lines that match, the
+// pane showing the group of the one selected
+let keys_on = launcher.view == keys_list && !launcher.is_sum
+export let found_keys = keybinds.all.fuzzy(launcher.query, b => join(" ", b.label, b.group, b.combos.map(c => c.mods.join(" ") + " " + c.keys.join(" ")).join(" ")))
+let picked_line: KeyLine? = keys_on && launcher.query != "" ? found_keys.skip(launcher.sel).first?.item : null
+export let picked_group: KeyGroup? = !keys_on ? null
+  : launcher.query == "" ? keybinds.groups.skip(launcher.sel).first
+  : keybinds.groups.find(g => g.name == (picked_line?.group ?? ""))
+
+// the Keys page: a group, and a line of one
+component KeyGroupRow(g: KeyGroup) {
+  Row {
+    Glyph key_glyph(g.name)
+    text g.name { color: $fg; grow: 1 }
+    Num num(g.binds.len, 0)
+  }
+}
+
+component KeyRow(m: Match<KeyLine>) {
+  Row {
+    Glyph key_glyph(m.item.group)
+    text m.item.label { color: $fg; marks: m.ranges; mark_color: $accent; shrink: 1; ellipsis: end }
+    spacer {}
+    Aside m.item.group
+  }
+}
+
+fn key_glyph(group: text) -> text {
+  group == "Shell" ? "widgets" : group == "Apps" ? "apps" : group == "Windows" ? "web_asset"
+    : group == "Arrange" ? "drag_pan" : group == "Workspaces" ? "space_dashboard"
+    : group == "Sound" ? "volume_up" : group == "Screen" ? "desktop_windows" : "keyboard"
+}
+
+// a group's keys, a line each: what it does, then its keys as keycaps (a line
+// with more than one way to it, the ways apart by "or"); the line searched
+// for in the accent
+component KeyPane(g: KeyGroup?) {
+  Pane {
+    if g != null {
+      row { gap: 8; align: center
+        text key_glyph(g?.name ?? "") { font: "Material Symbols Rounded" 16; color: $accent; shrink: 0 }
+        Caption g?.name ?? ""
+        spacer {}
+        Num num(g?.binds?.len ?? 0, 0) + ((g?.binds?.len ?? 0) == 1 ? " key" : " keys")
+      }
+      col { gap: 2
+        for b in g?.binds ?? [] key b.label {
+          let lit = picked_line?.label == b.label
+          row { height: 27; pad: 0, 8; margin: 0, -8; gap: 10; align: center; radius: 7
+            bg: (lit ? $accent.alpha(0.12) : $fg.alpha(0))
+            text b.label { color: lit ? $accent : $fg.alpha(0.85); font: sans 13px 500; shrink: 1; ellipsis: end }
+            spacer {}
+            for c in b.combos key c.mods.join("+") + c.keys.join("/") {
+              if b.combos.index_of(x => x.mods.join("+") + x.keys.join("/") == c.mods.join("+") + c.keys.join("/")) != 0 {
+                text "or" { color: $fg.alpha(0.4); font: sans 11px 500; shrink: 0 }
+              }
+              row { gap: 4; shrink: 0; align: center
+                for m in c.mods key m { KeyCap m }
+                for k in c.keys key k {
+                  if c.keys.index_of(x => x == k) != 0 { text "/" { color: $fg.alpha(0.35); font: mono 11px 500 } }
+                  KeyCap k
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// a key as a keycap: a little raised
+component KeyCap(k: text) {
+  text k { color: $fg.alpha(0.85); font: mono 11px 600; height: 22; min_width: 22; pad: 0, 7; radius: 6; shrink: 0
+    align: center; bg: $fg.alpha(0.07); border: 1, $fg.alpha(0.13); shadow: 0 1px 0 $fg.alpha(0.12) }
+}

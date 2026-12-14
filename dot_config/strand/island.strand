@@ -14,7 +14,7 @@ service theme from file "~/.config/palette/active.json" {
   _variant: text?
 }
 // the launcher's theme preview while you move over its Themes page, else the theme in use
-let look = launcher.peek
+let look = themes.peek
 export let is_dark = look?.dark ?? ((theme._variant ?? "dark") != "light")
 use palette palette(
   from: material(seed: #89b4fa, dark: true), dark: is_dark,

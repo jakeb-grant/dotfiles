@@ -1,0 +1,89 @@
+// ui.strand: the pieces every window draws with: a list row, a symbol, a figure,
+// what a row says at its end, a key as a keycap and a hint, and a pane's title and
+// caption. The launcher's pages draw with them, and so do Upkeep's window and the
+// island's password prompt, so they look alike. The faces are the island's
+// (island.strand).
+
+export let row_h = 36           // a list row's height, the launcher's and Upkeep's
+let sans = island.sans          // names and prose
+let mono = island.mono          // numbers, times, sizes, code, keys
+
+// --- rows ------------------------------------------------------------------------
+
+// a row; the selection is drawn under the list, gliding. The selected row's
+// content steps right off the rail, and a Glyph in it takes the accent
+component Row {
+  row { height: row_h; pad: 0, 14; gap: 10; align: center; cursor: pointer
+    color: $fg.alpha(0.65)
+    when hover { bg: $fg.alpha(0.04) }
+    when selected { color: $accent; x: 4 }
+    slot
+  }
+}
+
+// `on`: something in use, connected or switched on, in the accent
+component Glyph(name: text, on: bool = false) {
+  text name { width: 20; shrink: 0; font: "Material Symbols Rounded" 18
+    when on { color: $accent }
+  }
+}
+
+// a number, a time or a size: the mono face, quiet
+component Num(t: text, w: length = 0) {
+  text t { color: $fg.alpha(0.5); shrink: 0; font: mono 12px 500; align: end
+    when w > 0 { width: w }
+  }
+}
+
+// a level as a short bar: signal, battery
+component Bar(v: float, tint: color = $fg.alpha(0.55)) {
+  meter { value: clamp(v, 0, 1); width: 44; height: 4; radius: full; shrink: 0; track: $fg.alpha(0.1); color: tint }
+}
+
+// what a row says at its right end
+component Aside(what: text) {
+  text what { color: $fg.alpha(0.45); shrink: 0 }
+}
+
+// --- keys ------------------------------------------------------------------------
+
+// a key as a small keycap
+component Cap(key: text) {
+  text key { color: $fg.alpha(0.75); font: mono 10px 700; height: 16; pad: 0, 4; radius: 4; shrink: 0
+    border: 1, $fg.alpha(0.18); align: center }
+}
+
+component Hint(key: text, what: text) {
+  row { gap: 5; shrink: 0; align: center
+    Cap key
+    text what { color: $fg.alpha(0.5); font: sans 11px 500 }
+  }
+}
+
+// a key and what it does, as a pill; a click does it too
+component Do(key: text, what: text) {
+  row { id: d; gap: 6; pad: 5, 10; radius: full; shrink: 0; align: center; cursor: pointer
+    bg: (d.hover ? $fg.alpha(0.12) : $fg.alpha(0.06)) ~ instant
+    text key { color: $fg.alpha(0.75); font: mono 10px 700 }
+    text what { color: $fg.alpha(0.65); font: sans 12px 500 }
+  }
+}
+
+// --- panes -----------------------------------------------------------------------
+
+component Title(t: text) {
+  text t { color: $fg; font: sans 20px 600; max_lines: 2; ellipsis: end }
+}
+
+// a pane's small top line: who, what kind
+component Caption(t: text) {
+  text t.upper() { color: $fg.alpha(0.5); font: sans 11px 600; ellipsis: end }
+}
+
+component Detail(t: text) {
+  text t { color: $fg.alpha(0.5); max_lines: 1; ellipsis: end }
+}
+
+component Big(glyph: text, tint: color = $accent) {
+  text glyph { font: "Material Symbols Rounded" 44; color: tint; shrink: 0 }
+}
