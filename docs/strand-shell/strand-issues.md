@@ -29,6 +29,25 @@ where they can show the check is working.
 
 ## Open
 
+Found 2026-12-14 on Strand edge `b50151ac` while building Todo (`todo.strand`), on the live session.
+No repro folder yet.
+
+### An icon added to the config's `icons/` folder while the shell runs isn't drawn until a restart
+
+**What happens:** Todo's window (app id `todo`) was open, its workspace chip drawing no icon (the
+island's `image` of the window's `icon`, `todo`, which nothing named yet), when `chezmoi apply`
+wrote `~/.config/strand/icons/todo.svg`, making the `icons/` folder in the same apply. The chip stayed
+blank. After `strand run` was restarted, the icon was drawn. (The same file put in
+`~/.local/share/icons/hicolor/scalable/apps/` before that stayed blank too, which strand-icons' docs
+expect: a miss is remembered until a theme's `index.theme` changes.) Not known: whether closing and
+reopening the window would have been enough, and whether the watch misses a folder that doesn't exist
+when the shell starts (`config_icons_source` says it need not).
+
+**What it should do:** what spec.md says of the folder: a file added there redraws the icons as an
+icon theme change does, a window's icon already drawn included.
+
+**Worked around:** a restart of `strand run`, once.
+
 Found 2026-11-08 on Strand `d9d726f4` while building `monitors.strand` and the Thunderbolt page, in
 nested Hyprland 0.57 (Strand's `target/try/mon`: headless outputs, a fake UPower and a fake bolt on a
 private system bus). No repro folders yet: the harness needs nested Hyprland, which `verify.sh`'s
