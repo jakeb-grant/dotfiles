@@ -338,7 +338,7 @@ fn is_default(p: Profile?) -> bool { p != null && (default_of(monitors.saved.pro
 let ten_ws: [int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 let found_rec = [Command(id: "rec", name: "Record screen", glyph: "screen_record")].fuzzy(query, c => c.name)
-let found_upkeep = [Command(id: "upkeep", name: "Upkeep: packages, updates, news", glyph: "deployed_code_update")].fuzzy(query, c => c.name)
+let found_upkeep = [Command(id: "upkeep", name: "Upkeep: packages, updates, news, firmware", glyph: "deployed_code_update")].fuzzy(query, c => c.name)
 // the Bluetooth device selected (the switch is row 0, then paired, then nearby)
 let picked_bt: BluetoothDevice? = view == bt && !is_sum && sel >= 1 ? found_paired.skip(sel - 1).first?.item : null
 // the app selected, here or in home search, and a window of it already open
@@ -1137,14 +1137,16 @@ component PartKey(l: text) {
   }
 }
 
-// Upkeep's window (upkeep.strand): updates waiting, news that asks for a hand
+// Upkeep's window (upkeep.strand): updates waiting (packages, firmware), news that asks
+// for a hand
 component UpkeepRow {
   Row {
     on activate { upkeep.open = true; open = false }
     Glyph "deployed_code_update"
     text "Upkeep" { color: $fg; grow: 1 }
-    Aside upkeep.pending == 0 && upkeep.alerts == 0 ? "packages"
+    Aside upkeep.pending == 0 && upkeep.fw_pending == 0 && upkeep.alerts == 0 ? "packages, firmware"
       : join(" · ", upkeep.pending > 0 ? num(upkeep.pending, 0) + (upkeep.pending == 1 ? " update" : " updates") : null,
+        upkeep.fw_pending > 0 ? num(upkeep.fw_pending, 0) + " firmware" : null,
         upkeep.alerts > 0 ? num(upkeep.alerts, 0) + " news to read first" : null)
   }
 }

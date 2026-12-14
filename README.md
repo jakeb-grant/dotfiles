@@ -57,7 +57,7 @@ dot_config/
 │   ├── monitors.strand     # Monitor profiles, the launcher's Displays page
 │   ├── notify.strand       # Notification server
 │   ├── record.strand       # Screen recording (wf-recorder)
-│   ├── upkeep.strand       # Upkeep: updates, installed, orphans, search, Arch news
+│   ├── upkeep.strand       # Upkeep: updates, installed, orphans, search, Arch news, firmware
 │   └── vm.strand           # Windows VM start-up on the island
 ├── kitty/              # Terminal emulator + a colour theme per palette; launch-actions
 │                       #   opens folders handed to it (the system folder handler) in Yazi
@@ -86,7 +86,7 @@ dot_local/bin/
 ├── screenshot          # Capture (region/full) + clipboard + notification
 ├── term                # Kitty's single instance; Strand's launcher runs terminal apps through it
 ├── theme-switch        # Theme switching utility
-├── upkeep-tx           # Upkeep's package changes (pkexec pacman, yay, or Kitty)
+├── upkeep-tx           # Upkeep's package and firmware changes (pkexec pacman, yay, fwupd, or Kitty)
 ├── wallpaper-split     # Split wide/panoramic images into per-monitor sets
 ├── wallpaper-upscale   # AI upscale images using EDSR 4x (CPU)
 └── win-vm              # Windows VM management

@@ -1,6 +1,7 @@
 // upkeep.strand: Upkeep, the system's packages in a window of their own: the updates
-// waiting, what is installed, orphans, a search of the repos and the AUR, and Arch's
-// news. upkeep's TUI rebuilt in Strand, with its keys, and the mouse too.
+// waiting, what is installed, orphans, a search of the repos and the AUR, Arch's news,
+// and the firmware fwupd can update. upkeep's TUI rebuilt in Strand, with its keys, and
+// the mouse too.
 // Open it from the launcher's Upkeep row, the island's update symbol, or a key bound
 // to: strand toggle upkeep.open
 //
@@ -12,7 +13,9 @@
 // into a file read here. Changes go through upkeep-tx too, as jobs whose output the
 // window follows: pacman through pkexec (the island asks the password), the AUR
 // through yay with pkexec, and to Kitty where pacman would stop to ask something or a
-// PKGBUILD deserves a look.
+// PKGBUILD deserves a look. Firmware is read and updated through upkeep-tx as well,
+// which asks fwupdmgr; fwupd's own polkit rules let the wheel group update most firmware
+// with no password, so the dialog's Enter is what starts it.
 
 permit exec "sh", "pacman", "curl", "upkeep-tx", "xdg-open"
 
@@ -45,8 +48,17 @@ action repo_search(q: text) -> text ["env", "LC_ALL=C", "pacman", "-Ss", "--", q
 // time limit, so a slow mirror is waited for
 action ups_check() ["upkeep-tx", "updates"]
 service upd from file "~/.cache/upkeep/updates.json" { updates: [text]; fail: text? }
-after 0s while true { ups_check() }
-on change tick { ups_check() }
+// the firmware fwupd can update, each device with the releases newer than it runs: upkeep-tx
+// refreshes fwupd's metadata (a download only once it is a day old, so a refresh can take as
+// long as checkupdates) and writes them to ~/.cache/upkeep/firmware.json, a failed read
+// keeping the last list
+action fw_check() ["upkeep-tx", "firmware"]
+type FwRel { version: text; created: Date?; urgency: text; summary: text; notes: text; size: int }
+type FwDev { id: text; name: text; vendor: text; version: text; summary: text; plugin: text
+  flags: [text]; problems: [text]; state: int; error: text?; releases: [FwRel] }
+service fw from file "~/.cache/upkeep/firmware.json" { devices: [FwDev]; fail: text? }
+after 0s while true { ups_check(); fw_check() }
+on change tick { ups_check(); fw_check() }
 // yay's own AUR check, only when `want` (the AUR's RPC can't be reached): its 1 is
 // "none" or an error, told apart as pacman's lists are
 action aur_check(want: bool, t: int) -> text ["sh", "-c",
@@ -142,6 +154,28 @@ let read_err: text? = repo_err != null || aur_err != null || vc_err != null || f
     foreign_err != null ? "pacman -Qm: " + (foreign_err ?? "") : null)
   : null
 
+// the firmware: those with an update to install first, then those waiting for a restart,
+// each by name. One installed but not yet active keeps its old version, and fwupd its
+// release as newer, until the laptop restarts: no update waiting, nor one to install again
+let fw_devs = fw.devices.sort_by(d => (fw_open(d) ? "0 " : fw_later(d) ? "1 " : "2 ") + d.name.lower())
+let fw_ups = fw_devs.filter(d => fw_open(d))
+let fw_err: text? = fw.fail ?? reason(fw_check.error)
+let no_rels: [FwRel] = []
+let no_dev = FwDev(id: "", name: "", vendor: "", version: "", summary: "", plugin: "", flags: no_text, problems: no_text,
+  state: 0, releases: no_rels)
+// fwupd's update states: 1 pending and 4 needing a restart (installed, to finish as the laptop
+// restarts), 3 failed and 5 failed for now
+fn fw_later(d: FwDev) -> bool { d.state == 1 || d.state == 4 || d.problems.contains("update-pending") }
+fn fw_failed(d: FwDev) -> bool { d.state == 3 || d.state == 5 }
+// a newer release, and none installed waiting for a restart
+fn fw_open(d: FwDev) -> bool { d.releases.len > 0 && !fw_later(d) }
+// fwupd won't update it on battery (its problem says so only once the list is read again)
+fn fw_unplugged(d: FwDev) -> bool { d.flags.contains("require-ac") && battery.on_battery }
+fn fw_note(d: FwDev) -> text? {
+  fw_later(d) ? "restart to finish" : fw_failed(d) ? "last update failed"
+    : fw_open(d) && fw_unplugged(d) ? "needs the charger" : null
+}
+
 // the news, newest first: `!` asks for a hand before upgrading (upkeep's words, plain
 // substrings), `*` names something installed by hand (a word, or a dash-separated
 // start of one at least three long)
@@ -179,15 +213,18 @@ fn alnum(c: text) -> bool { c != "" && (c.lower() != c.upper() || "0123456789".c
 state news_seen: Date? = null persist
 export let alerts = stories.count(s => s.alert && s.when != null && (s.when ?? clock.today) > (news_seen ?? clock.today.add(days: -30)))
 export let pending = ups.len
+export let fw_pending = fw_ups.len
 let attention = stories.count(s => s.alert)
 let related = stories.count(s => s.rel.len > 0)
 let newest: Date? = stories.first?.when
 
 // --- the rows ------------------------------------------------------------------
 
-enum Tab { updates, installed, orphans, search, news }
-let tabs: [Tab] = [updates, installed, orphans, search, news]
-type Item { key: text; name: text; ver: text; new: text?; aur: bool; inst: bool?; repo: text?; desc: text? }
+enum Tab { updates, installed, orphans, search, news, firmware }
+let tabs: [Tab] = [updates, installed, orphans, search, news, firmware]
+// a row: a package, or (Firmware) a device, `repo` its vendor, `note` what holds it up and
+// `inst` its update installed, waiting for a restart
+type Item { key: text; name: text; ver: text; new: text?; aur: bool; inst: bool?; repo: text?; desc: text?; note: text? }
 
 state tab: Tab = updates
 state show_info = true
@@ -209,6 +246,11 @@ on change msg after 6s { msg = "" }
 let up_items = ups.map(u => Item(key: "u " + u.name, name: u.name, ver: u.old, new: u.new, aur: u.aur))
 let inst_items = explicit.map(p => Item(key: "i " + p.name, name: p.name, ver: p.ver, aur: foreign_names.contains(p.name)))
 let orph_items = orphan_pkgs.map(p => Item(key: "o " + p.name, name: p.name, ver: p.ver, aur: foreign_names.contains(p.name)))
+// a device's key is "f " and fwupd's DEVICE-ID, which an update is asked for by
+let fw_items = fw_devs.map(d => Item(key: "f " + d.id, name: d.name, ver: d.version, new: d.releases.first?.version, aur: false,
+  inst: fw_later(d), repo: d.vendor, desc: d.summary, note: fw_note(d)))
+// a device row with an update to install
+fn fw_wants(i: Item) -> bool { (i.new ?? "") != "" && !(i.inst ?? false) }
 
 // the search: the repos' and the AUR's at once, a repo's package winning a name both
 // have, those not installed first, each by name
@@ -245,6 +287,7 @@ let tab_rows: [Item] = match tab {
   orphans => orph_items
   search => search_items
   news => []
+  firmware => fw_items
 }
 let filtered = tab == updates || tab == installed
 let rows = filtered && filter != "" ? tab_rows.filter(i => i.name.lower().contains(filter.lower())) : tab_rows
@@ -254,7 +297,15 @@ let cur_name = cur?.name ?? ""
 let checked = tab_rows.filter(i => marks[i.key] ?? false)
 let targets = checked.len > 0 ? checked : cur_rows
 let story: Story? = tab == news ? stories.skip(at).first : null
+let fw_cur: FwDev? = tab == firmware ? fw_devs.find(d => "f " + d.id == (cur?.key ?? "")) : null
 let typing = filtering || tab == search
+// a row Space and `a` check: not an installed one in a search, nor a device with no update
+// to install
+fn can_mark(r: Item?) -> bool {
+  r != null && (tab == search ? !(r?.inst ?? false) : tab == firmware ? (r?.new ?? "") != "" && !(r?.inst ?? false) : true)
+}
+// who a change asks first, and who runs it
+fn tool(op: text) -> text { op == "fw-update" ? "fwupd" : "pacman" }
 
 // --- changes -------------------------------------------------------------------
 
@@ -311,7 +362,7 @@ every 1s while busy { job_secs += 1 }
 on change busy { if !busy && job != null { tick += 1 } }
 on change choose {
   if choose == "here" && !may_here && ask != null {
-    msg = pre_failed ? "Not here: pacman's check failed, so only Kitty runs it" : "Not here: pacman would ask something"
+    msg = pre_failed ? "Not here: " + tool(ask?.op ?? "") + "'s check failed, so only Kitty runs it" : "Not here: pacman would ask something"
     msg_bad = true
   } else if choose != "" && ask != null && !busy {
     job = ask; job_secs = 0
@@ -355,8 +406,13 @@ window Upkeep {
   on change newest { if tab == news && open { news_seen = newest } }
   on change results.selected_index { at = results.selected_index ?? 0 }
   on change posts.selected_index { at = posts.selected_index ?? 0 }
-  on change cur_name after 100ms { info_for = cur_name }
-  on show { info_for = cur_name }
+  // a package's details are asked for by its name: none for a device
+  on change cur_name after 100ms { info_for = tab == firmware ? "" : cur_name }
+  on show {
+    // only firmware waiting: its tab
+    if ups.len == 0 && alerts == 0 && fw_ups.len > 0 && tab == updates { tab = firmware }
+    info_for = tab == firmware ? "" : cur_name
+  }
   on change story?.link ?? "" { article.scroll_to(0) }
   on change filtering { if !filtering && filter == "" { at = 0 } }
 
@@ -368,9 +424,9 @@ window Upkeep {
     else if c == "prev_tab" { tab = tabs.skip(((tabs.index_of(x => x == tab) ?? 0) + tabs.len - 1) % tabs.len).first ?? updates }
     else if c == "mark" {
       let k = cur?.key ?? ""
-      if k != "" && !(tab == search && (cur?.inst ?? false)) { marks[k] = !(marks[k] ?? false) }
+      if can_mark(cur) { marks[k] = !(marks[k] ?? false) }
     }
-    else if c == "all" { for r in rows { if !(r.inst ?? false) || tab != search { marks[r.key] = true } } }
+    else if c == "all" { for r in rows { if can_mark(r) { marks[r.key] = true } } }
     else if c == "none" { for r in rows { marks.remove(r.key) } }
     else if c == "filter" { if filtered { filtering = true } }
     else if c == "close" { open = false }
@@ -416,6 +472,21 @@ window Upkeep {
       if these.len > 0 { ask = Ask(op: "install", title: "Install " + count(these.len) + "?", note: "",
         names: these.map(i => i.name + "  " + i.ver + ((i.repo ?? "") != "" ? "  (" + (i.repo ?? "") + ")" : "")), pkgs: these.map(i => i.name)) }
     }
+    // Firmware: the checked devices with an update, else the selected one; each by its
+    // DEVICE-ID (its key after "f ")
+    else if c == "fw_update" {
+      let picks = checked.filter(i => fw_wants(i))
+      let these = picks.len > 0 ? picks : cur_rows.filter(i => fw_wants(i))
+      if these.len > 0 {
+        ask = Ask(op: "fw-update", title: these.len == 1 ? "Update " + (these.first?.name ?? "") + "?" : "Update " + num(these.len, 0) + " devices' firmware?",
+          note: "fwupd downloads the newest release of each and installs it",
+          names: these.map(i => i.name + "  " + i.ver + " → " + (i.new ?? "")), pkgs: these.map(i => i.key.slice(2)))
+      } else {
+        msg = (cur?.inst ?? false) ? cur_name + "'s update is installed: restart to finish"
+          : fw_ups.len == 0 ? "No firmware updates" : cur_name + " is up to date"
+        msg_bad = false
+      }
+    }
     if c == "export" { msg = "Exporting…"; msg_bad = false; export_lists(clock.format("%Y-%m-%d")) }
     if c == "copy" {
       let ours = explicit_names.filter(n => !foreign_names.contains(n))
@@ -441,6 +512,7 @@ window Upkeep {
         updates => "upgrade"
         search => "install"
         news => "open_link"
+        firmware => "fw_update"
         _ => ""
       }
       cmd_n += 1
@@ -468,6 +540,7 @@ window Upkeep {
     on key "3" { tab = orphans }
     on key "4" { tab = search }
     on key "5" { tab = news }
+    on key "6" { tab = firmware }
   }
   when !asking && tab == news {
     on key "shift+down" { article.scroll_by(60) }
@@ -547,6 +620,14 @@ window Upkeep {
             }
           }
         }
+        else if tab == firmware {
+          if fw_cur == null {
+            UpPane {
+              text "memory" { font: "Material Symbols Rounded" 40; color: $fg.alpha(0.25) }
+              text "Nothing selected" { color: $fg.alpha(0.5) }
+            }
+          } else { FwPane fw_cur ?? no_dev }
+        }
         else { InfoPane cur }
       }
     }
@@ -569,13 +650,14 @@ component Header {
     TabChip orphans { glyph: "link_off"; name: "Orphans"; n: orphan_pkgs.len; hot: orphan_pkgs.len > 0 }
     TabChip search { glyph: "search"; name: "Search"; n: tab == search && searched != "" ? search_items.len : -1 }
     TabChip news { glyph: "newspaper"; name: "News"; n: -1; hot: alerts > 0; attn: attention; rel: related }
+    TabChip firmware { glyph: "memory"; name: "Firmware"; n: fw_ups.len; hot: fw_ups.len > 0 }
     spacer {}
-    if checking || searching {
+    if checking || searching || fw_check.running {
       row { gap: 6; align: center; shrink: 0
         enter { opacity: 0 }
         exit { opacity: 0 }
         Spin {}
-        text searching ? "searching" : "checking" { color: $fg.alpha(0.5); font: sans 12px 500 }
+        text searching ? "searching" : checking ? "checking" : "checking firmware" { color: $fg.alpha(0.5); font: sans 12px 500 }
       }
     }
   }
@@ -620,10 +702,11 @@ component Empty {
 fn empty_bad() -> bool {
   (tab == updates && (repo_err != null || aur_err != null)) || (tab == news && feed_r.error != null)
     || (tab == installed && explicit_err != null) || (tab == orphans && orphans_err != null)
+    || (tab == firmware && fw_err != null)
 }
 fn empty_glyph() -> text {
   empty_bad() ? "error" : tab == updates ? (checking ? "hourglass_top" : "task_alt") : tab == installed ? "inventory_2"
-    : tab == orphans ? "link_off" : tab == search ? "search" : "newspaper"
+    : tab == orphans ? "link_off" : tab == search ? "search" : tab == firmware ? "memory" : "newspaper"
 }
 fn empty_text() -> text {
   filtered && filter != "" && tab_rows.len > 0 ? "No packages match the filter"
@@ -634,15 +717,20 @@ fn empty_text() -> text {
     : tab == orphans ? (orphans_err != null ? "Couldn't read the orphans: " + (orphans_err ?? "") + "\nr tries again"
       : orphans_r.pending ? "Checking for orphan packages…" : "No orphan packages")
     : tab == search ? (searched == "" ? "Type to search packages" : searching ? "Searching…" : "No results found")
+    : tab == firmware ? (fw_err != null ? "Couldn't read the firmware: " + (fw_err ?? "") + "\nr tries again"
+      : fw_check.running ? "Asking fwupd about the firmware…" : "fwupd knows no firmware here that it can update")
     : feed_r.error != null ? "Failed to fetch the news: r tries again" : "Fetching Arch's news…"
 }
 
 // a package: its check box, name, the AUR's tag and its versions; in a search its
-// repo, description, and installed ones dimmed. A click anywhere on it selects it and
-// checks it (or unchecks it), once; Enter is the window's, as a key
+// repo, description, and installed ones dimmed. A device (Firmware) likewise, its vendor
+// as the repo, one up to date dimmed with a tick, and what holds an update up. A click
+// anywhere on it selects it and checks it (or unchecks it), once; Enter is the window's,
+// as a key
 component PkgRow(r: Item) {
   let on = marks[r.key] ?? false
-  let have = tab == search && (r.inst ?? false)
+  let have = (tab == search && (r.inst ?? false)) || (tab == firmware && !fw_wants(r))
+  let wide = tab == search || tab == firmware
   Row {
     on click { if !have { marks[r.key] = !on } }
     text have ? "check_circle" : on ? "check_box" : "check_box_outline_blank" {
@@ -651,11 +739,14 @@ component PkgRow(r: Item) {
     }
     text r.name { color: have ? $fg.alpha(0.5) : $fg; shrink: 0; max_width: 300; ellipsis: end }
     if r.aur { Tag "AUR" }
-    if tab == search && !r.aur && (r.repo ?? "") != "" { Tag r.repo ?? "" }
-    if tab == search {
+    if wide && !r.aur && (r.repo ?? "") != "" { Tag r.repo ?? "" }
+    if wide {
       text r.desc ?? "" { color: $fg.alpha(0.5); grow: 1; shrink: 1; ellipsis: end; font: sans 13px 500 }
     } else {
       spacer {}
+    }
+    if (r.note ?? "") != "" {
+      text r.note ?? "" { color: r.note == "last update failed" ? $red : island.warn; shrink: 0; font: sans 12px 600 }
     }
     text r.ver { color: $fg.alpha(0.5); shrink: 1; ellipsis: end; font: mono 12px 500; max_width: 220 }
     if (r.new ?? "") != "" {
@@ -763,6 +854,53 @@ component InfoPane(r: Item?) {
       }
     }
   }
+}
+
+// a device's firmware: what it runs, its newest release and what that brings, and what
+// stands in the way of installing it
+component FwPane(d: FwDev) {
+  let rel: FwRel? = d.releases.first
+  UpPane {
+    Caption join(" · ", d.vendor != "" ? d.vendor : null, fw_kind(d.plugin))
+    Title d.name
+    row { gap: 6; align: center; wrap: true
+      text d.version != "" ? d.version : "version unknown" { color: rel != null ? $fg.alpha(0.6) : $accent; font: mono 13px 600 }
+      if rel != null {
+        text "→" { color: $fg.alpha(0.4); font: mono 13px 500 }
+        text rel?.version ?? "" { color: $accent; font: mono 13px 600 }
+      }
+    }
+    if d.summary != "" { text d.summary { color: $fg.alpha(0.85); max_lines: 3; ellipsis: end } }
+    if fw_later(d) { Said "restart_alt" { what: "Its update is installed: it finishes when the laptop restarts"; tint: island.warn } }
+    if fw_failed(d) { Said "error" { what: "Its last update failed" + ((d.error ?? "") != "" ? ": " + (d.error ?? "") : ""); tint: $red } }
+    if fw_open(d) && fw_unplugged(d) { Said "power" { what: "Plug in the charger to update it: fwupd won't on battery"; tint: island.warn } }
+    if rel != null && d.flags.contains("needs-reboot") && !fw_later(d) {
+      Said "restart_alt" { what: "Installs while the laptop restarts"; tint: $fg.alpha(0.6) }
+    }
+    if rel == null {
+      Said "check_circle" { what: "Up to date: fwupd knows no newer firmware for it"; tint: $green }
+    } else {
+      col { gap: 7; margin: 6, 0, 0
+        Fact "Released" { v: rel?.created?.format("%b %-d, %Y") ?? "" }
+        Fact "Urgency" { v: rel?.urgency ?? "" }
+        Fact "Download" { v: (rel?.size ?? 0) > 0 ? size_text(rel?.size ?? 0) : "" }
+        Fact "Skips" { v: d.releases.len > 1 ? num(d.releases.len - 1, 0) + (d.releases.len == 2 ? " release" : " releases") + " between yours and it" : "" }
+      }
+      if (rel?.notes ?? "") != "" {
+        scroll { grow: 1; margin: 4, 0, 0
+          text rel?.notes ?? "" { markup: html; color: $fg.alpha(0.85); font: sans 13px 450 }
+        }
+      }
+    }
+  }
+}
+// what kind of firmware a fwupd plugin updates, where its name says little
+fn fw_kind(plugin: text) -> text? {
+  plugin.starts_with("uefi_db") || plugin == "uefi_kek" || plugin == "uefi_pk" ? "Secure Boot"
+    : plugin == "uefi_capsule" ? "UEFI" : plugin == "nvme" ? "NVMe" : plugin.starts_with("dell_dock") ? "dock" : null
+}
+fn size_text(b: int) -> text {
+  b >= 1000000 ? num(b / 1000000.0, 1) + " MB" : b >= 1000 ? num(b / 1000.0, 0) + " kB" : num(b, 0) + " B"
 }
 
 component Fact(k: text, v: text) {
@@ -878,10 +1016,10 @@ component Dialog(a: Ask) {
         }
       }
       if pre.pending {
-        row { gap: 8; align: center; Spin {}; text "Asking pacman what it would do…" { color: $fg.alpha(0.6); font: sans 12px 500 } }
+        row { gap: 8; align: center; Spin {}; text "Asking " + tool(a.op) + " what it would do…" { color: $fg.alpha(0.6); font: sans 12px 500 } }
       } else {
         if pre_failed {
-          Said "error" { what: "pacman's check failed (" + (pre.error ?? "") + "), so it won't run here: Kitty asks every question"; tint: $red }
+          Said "error" { what: tool(a.op) + "'s check failed (" + (pre.error ?? "") + "), so it won't run here: Kitty asks every question"; tint: $red }
         }
         if pre_also.len > 0 {
           Said "delete_sweep" { what: "Also removed, as nothing else needs " + (pre_also.len == 1 ? "it: " : "them: ") + pre_also.join(", "); tint: island.warn }
@@ -890,7 +1028,11 @@ component Dialog(a: Ask) {
         for f in pre_fails key f { Said "error" { what: f; tint: $red } }
         if pre_aur != "" { Said "construction" { what: "Built from the AUR: " + pre_aur + ". Kitty shows each PKGBUILD's changes first."; tint: $blue } }
         for n in pre_notes key n { Said "info" { what: n; tint: $fg.alpha(0.6) } }
-        if !to_kitty && a.op != "clean" { Said "lock" { what: "pacman runs here; the island asks your password"; tint: $fg.alpha(0.6) } }
+        if !to_kitty && a.op != "clean" {
+          Said "lock" { tint: $fg.alpha(0.6)
+            what: a.op == "fw-update" ? "fwupd runs here as soon as you go ahead: its rules ask no password for most firmware"
+              : "pacman runs here; the island asks your password" }
+        }
       }
       row { gap: 4; margin: 4, 0, 0; wrap: true
         if !pre.pending {
@@ -953,6 +1095,7 @@ component Footer {
       if tab == orphans { UpKey "d" { what: "remove"; does: "remove" }; UpKey "D" { what: "remove + deps"; does: "purge" } }
       if tab == search { UpKey "Enter" { what: "install"; does: "install" } }
       if tab == news { UpKey "Enter" { what: "open in browser"; does: "open_link" } }
+      if tab == firmware { UpKey "Enter" { what: "update"; does: "fw_update" } }
       if !typing { UpKey "j k" { what: "move" } }
       if tab == news { UpKey "⇧ ↑ ↓" { what: "scroll" }; UpKey "PgUp PgDn" { what: "page" } }
       if tab != news { UpKey "Space" { what: "check"; does: "mark" } }
@@ -973,6 +1116,13 @@ component Footer {
         text "asks for a hand before upgrading" { color: $fg.alpha(0.5); font: sans 12px 500; shrink: 1; ellipsis: end }
         text "inventory_2" { font: "Material Symbols Rounded" 13; color: $blue; shrink: 0; margin: 0, 0, 0, 8 }
         text "names a package you installed by hand" { color: $fg.alpha(0.5); font: sans 12px 500; shrink: 1; ellipsis: end }
+      } else if tab == firmware {
+        text join("  ·  ", num(fw_devs.len, 0) + (fw_devs.len == 1 ? " device" : " devices") + " fwupd can update",
+          num(fw_ups.len, 0) + (fw_ups.len == 1 ? " update" : " updates"), checked.len > 0 ? num(checked.len, 0) + " checked" : null) {
+          color: $fg.alpha(0.5); font: sans 12px 500; ellipsis: end; shrink: 1 }
+        if fw_err != null {
+          text "Check failed: " + (fw_err ?? "") { color: $red; font: sans 12px 600; shrink: 1; ellipsis: end; tooltip: fw_err ?? "" }
+        }
       } else {
         text join("  ·  ", num(repo_ups.len, 0) + " from the repos", num(aur_ups.len, 0) + " from the AUR",
           num(explicit.len, 0) + " installed (" + num(explicit.count(p => foreign_names.contains(p.name)), 0) + " AUR)",
