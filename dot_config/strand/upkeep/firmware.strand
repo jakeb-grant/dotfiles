@@ -15,12 +15,13 @@ let no_text: [text] = []
 action fw_check() ["upkeep-tx", "firmware"]
 type FwRel { version: text; created: Date?; urgency: text; summary: text; notes: text; size: int }
 type FwDev { id: text; name: text; vendor: text; version: text; summary: text; plugin: text
-  flags: [text]; problems: [text]; state: int; error: text?; releases: [FwRel] }
+  flags: [text]; problems: [text]; state: int; error: text?; parent: text?; releases: [FwRel] }
 service fw from file "~/.cache/upkeep/firmware.json" { devices: [FwDev]; fail: text? }
 
-// the firmware: those with an update to install first, then those waiting for a restart,
+// the firmware: those with an update to install first, then those waiting to finish one,
 // each by name. One installed but not yet active keeps its old version, and fwupd its
-// release as newer, until the laptop restarts: no update waiting, nor one to install again
+// release as newer, until the laptop restarts (or, for a dock, until it is unplugged): no
+// update waiting, nor one to install again
 export let devs = fw.devices.sort_by(d => (fw_open(d) ? "0 " : fw_later(d) ? "1 " : "2 ") + d.name.lower())
 export let ups = devs.filter(d => fw_open(d))
 export let fail: text? = fw.fail ?? reason(fw_check.error)
@@ -28,15 +29,22 @@ let no_rels: [FwRel] = []
 export let no_dev = FwDev(id: "", name: "", vendor: "", version: "", summary: "", plugin: "", flags: no_text, problems: no_text,
   state: 0, releases: no_rels)
 // fwupd's update states: 1 pending and 4 needing a restart (installed, to finish as the laptop
-// restarts), 3 failed and 5 failed for now
+// restarts), 3 failed and 5 failed for now. Its update-pending problem is one waiting too
 fn fw_later(d: FwDev) -> bool { d.state == 1 || d.state == 4 || d.problems.contains("update-pending") }
 fn fw_failed(d: FwDev) -> bool { d.state == 3 || d.state == 5 }
+// waiting with no restart asked for: a Dell dock's own (fwupd's "passive flow") installs
+// once the dock is unplugged from the laptop, on its own power; a restart leaves it waiting
+fn fw_unplug(d: FwDev) -> bool { fw_later(d) && d.state != 1 && d.state != 4 && !d.flags.contains("needs-reboot") }
+// a part of a device waiting to finish an update (a dock's hubs, under the dock) is not
+// updated until it has: fwupd says the dock "has pending updates, unavailable for now"
+fn fw_held_by(d: FwDev) -> FwDev? { d.parent == null ? null : fw.devices.find(p => p.id == (d.parent ?? "") && fw_later(p)) }
 // a newer release, and none installed waiting for a restart
 fn fw_open(d: FwDev) -> bool { d.releases.len > 0 && !fw_later(d) }
 // fwupd won't update it on battery (its problem says so only once the list is read again)
 fn fw_unplugged(d: FwDev) -> bool { d.flags.contains("require-ac") && battery.on_battery }
 fn fw_note(d: FwDev) -> text? {
-  fw_later(d) ? "restart to finish" : fw_failed(d) ? "last update failed"
+  fw_later(d) ? (fw_unplug(d) ? "unplug to finish" : "restart to finish") : fw_failed(d) ? "last update failed"
+    : fw_open(d) && fw_held_by(d) != null ? "waits for " + (fw_held_by(d)?.name ?? "")
     : fw_open(d) && fw_unplugged(d) ? "needs the charger" : null
 }
 
@@ -61,7 +69,14 @@ component FwPane(d: FwDev) {
       }
     }
     if d.summary != "" { text d.summary { color: $fg.alpha(0.85); max_lines: 3; ellipsis: end } }
-    if fw_later(d) { Said "restart_alt" { what: "Its update is installed: it finishes when the laptop restarts"; tint: island.warn } }
+    if fw_later(d) && fw_unplug(d) {
+      Said "cable" { what: "Its update is waiting: it installs once unplugged from the laptop, on its own power. Plug it back in after, and r reads it again"; tint: island.warn }
+    } else if fw_later(d) {
+      Said "restart_alt" { what: "Its update is installed: it finishes when the laptop restarts"; tint: island.warn }
+    }
+    if fw_open(d) && fw_held_by(d) != null {
+      Said "cable" { what: "Waits for " + (fw_held_by(d)?.name ?? "") + " to finish its update: unplug it from the laptop, plug it back in, and r reads this again"; tint: island.warn }
+    }
     if fw_failed(d) { Said "error" { what: "Its last update failed" + ((d.error ?? "") != "" ? ": " + (d.error ?? "") : ""); tint: $red } }
     if fw_open(d) && fw_unplugged(d) { Said "power" { what: "Plug in the charger to update it: fwupd won't on battery"; tint: island.warn } }
     if rel != null && d.flags.contains("needs-reboot") && !fw_later(d) {

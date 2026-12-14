@@ -412,7 +412,7 @@ window Upkeep {
           note: "fwupd downloads the newest release of each and installs it",
           names: these.map(i => i.name + "  " + i.ver + " → " + (i.new ?? "")), pkgs: these.map(i => i.key.slice(2)))
       } else {
-        msg = (cur?.inst ?? false) ? cur_name + "'s update is installed: restart to finish"
+        msg = (cur?.inst ?? false) ? cur_name + "'s update is waiting: " + (cur?.note ?? "restart to finish")
           : firmware.ups.len == 0 ? "No firmware updates" : cur_name + " is up to date"
         msg_bad = false
       }

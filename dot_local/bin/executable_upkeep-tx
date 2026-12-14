@@ -131,6 +131,7 @@ FW_SLIM='def flag($f): any((.Flags // [])[]; . == $f);
     | {id: .DeviceId, name: (.Name // .DeviceId), vendor: (.Vendor // ""), version: (.Version // ""),
        summary: (.Summary // ""), plugin: (.Plugin // ""), flags: (.Flags // []),
        problems: (.Problems // []), state: (.UpdateState // 0), error: .UpdateError,
+       parent: .ParentDeviceId,
        releases: (reduce ((.Releases // [])[] | select(any((.Flags // [])[]; . == "is-upgrade"))) as $r
          ([]; if any(.[]; .version == $r.Version) then . else . + [{version: $r.Version, created: $r.Created,
            urgency: ($r.Urgency // ""), summary: ($r.Summary // ""), notes: ($r.Description // ""),
@@ -167,18 +168,29 @@ firmware() {
 }
 
 # what stands in the way of updating each DEVICE-ID, in check's words: fwupd's problems
-# with it ("fail": fwupd refuses), and "note" where it installs while the laptop restarts
+# with it ("fail": fwupd refuses), a parent still finishing an update (a Dell dock's own,
+# which fwupd installs once the dock is unplugged: its hubs wait for it), and "note" where
+# it installs while the laptop restarts
 # shellcheck disable=SC2016
-FW_CHECK='[.Devices[]?] as $all | $ARGS.positional[] as $id
+FW_CHECK='def flag($f): any((.Flags // [])[]; . == $f);
+  def problem($p): any((.Problems // [])[]; . == $p);
+  def restarts: flag("needs-reboot") or .UpdateState == 1 or .UpdateState == 4;
+  [.Devices[]?] as $all | $ARGS.positional[] as $id
   | ([$all[] | select(.DeviceId == $id)] | first) as $d
   | if $d == null then "fail \($id): fwupd no longer lists it, so r reads the list again"
     else ($d.Name // $id) as $n
-      | (($d.Problems // [])[]
+      | ([$all[] | select(.DeviceId == ($d.ParentDeviceId // "") and problem("update-pending"))] | first) as $p
+      | (if $p != null and ($p | restarts | not) then
+          "fail \($n) waits for \($p.Name) to finish its update: unplug \($p.Name) from the laptop, plug it back in, and r reads the list again"
+         else empty end),
+        (($d.Problems // [])[]
           | if . == "require-ac-power" then "fail Plug in the charger: fwupd updates \($n) only on mains power"
             elif . == "system-power-too-low" then "fail The battery is too low to update \($n): charge it first"
             elif . == "power-too-low" then "fail \($n) has too little power to be updated"
             elif . == "lid-is-closed" then "fail Open the lid: \($n) is not updated with it shut"
-            elif . == "update-pending" then "fail \($n) already has an update waiting for a restart"
+            elif . == "update-pending" then
+              if $d | restarts then "fail \($n) already has an update waiting for a restart"
+              else "fail \($n) already has an update waiting: it installs once unplugged from the laptop, then r reads the list again" end
             elif . == "update-in-progress" then "fail \($n) is being updated already"
             elif . == "in-use" then "fail \($n) is in use"
             elif . == "unreachable" then "fail \($n) cannot be reached"
@@ -199,9 +211,10 @@ fw_check() {
 # Strand's prompt asks it. A device fwupd has no newer release for is not asked about:
 # fwupdmgr ends 0 for it, having done nothing. Its 2 (nothing to do) is no failure either.
 # Exits 0, 126 when polkit refused (the password cancelled), else 1; says which devices
-# finish at a restart
+# finish at a restart, and which once unplugged (a Dell dock: fwupd's "passive flow"
+# installs its update as it is disconnected, on its own power; a restart leaves it waiting)
 fw_install() {
-  local mode=$1 id code err devs name f=() later=()
+  local mode=$1 id code err devs name f=() later=() unplug=() held
   shift
   [ "$mode" = quiet ] && f=(--assume-yes --no-reboot-check --no-unreported-check --no-remote-check
     --no-metadata-check --no-security-fix)
@@ -227,6 +240,14 @@ fw_install() {
     elif [ "$code" -eq 0 ]; then
       jq -e --arg id "$id" 'any(.Devices[]? | select(.DeviceId == $id) | (.Flags // [])[]; . == "needs-reboot")' \
         <<<"$devs" >/dev/null 2>&1 && later+=("${name:-$id}")
+      # the device, or the dock it is part of, now waiting to be unplugged
+      held=$(fw_devices | jq -r --arg id "$id" '[.Devices[]?] as $all
+        | ([$all[] | select(.DeviceId == $id)] | first) as $d
+        | [$d, ($all[] | select(.DeviceId == ($d.ParentDeviceId // "")))][]
+        | select(. != null and any((.Problems // [])[]; . == "update-pending")
+            and (any((.Flags // [])[]; . == "needs-reboot") or .UpdateState == 1 or .UpdateState == 4 | not))
+        | .Name' 2>/dev/null | head -1)
+      [ -n "$held" ] && ! printf '%s\n' "${unplug[@]}" | grep -qxF "$held" && unplug+=("$held")
     # polkit refused: fwupd's own words, never a device's ("device authentication failed")
     elif grep -q 'Failed to obtain auth' "$err"; then
       code=126
@@ -239,6 +260,9 @@ fw_install() {
   done
   if [ ${#later[@]} -gt 0 ]; then
     say "Restart to finish: $(printf '%s, ' "${later[@]}" | sed 's/, $//') $([ ${#later[@]} = 1 ] && echo installs || echo install) while the laptop restarts"
+  fi
+  if [ ${#unplug[@]} -gt 0 ]; then
+    say "Unplug to finish: $(printf '%s, ' "${unplug[@]}" | sed 's/, $//') $([ ${#unplug[@]} = 1 ] && echo installs || echo install) once unplugged from the laptop, on its own power; plug it back in after"
   fi
   return 0
 }
