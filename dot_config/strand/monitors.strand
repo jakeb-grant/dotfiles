@@ -359,7 +359,7 @@ fn seated(ms: [Mon]) -> [Seat] {
 }
 fn mates(ss: [Seat], r: int) -> [Seat] { ss.filter(s => s.row == r).sort_by(s => mid(s.m)) }
 fn rows_of(ss: [Seat]) -> [int] { ss.map(s => s.row).distinct().sort_by(r => r) }
-fn high(ss: [Seat], r: int) -> int { mates(ss, r).reduce(0, (a, s) => mon_h(s.m) > a ? mon_h(s.m) : a) }
+fn tallest(ss: [Seat], r: int) -> int { mates(ss, r).reduce(0, (a, s) => mon_h(s.m) > a ? mon_h(s.m) : a) }
 // the row next to row r that it hangs from: the one above, else the one below
 fn next_to(ss: [Seat], r: int) -> [Seat] {
   let rs = rows_of(ss)
@@ -387,7 +387,7 @@ fn row_x(ss: [Seat], s: Seat) -> int {
 // overlaps nothing; a row's monitor sits off its top by as much as the row's
 // tallest leaves room for
 fn off_in(ss: [Seat], s: Seat) -> int {
-  mates(ss, s.row).len > 1 ? clamp(s.off, 0, high(ss, s.row) - mon_h(s.m)).round() : 0
+  mates(ss, s.row).len > 1 ? clamp(s.off, 0, tallest(ss, s.row) - mon_h(s.m)).round() : 0
 }
 fn top(ss: [Seat], r: int) -> int {
   let row = mates(ss, r)
@@ -511,7 +511,7 @@ fn stacked(given: [Mon], id: text, dir: int) -> [Mon] {
   let me = ss.find(s => s.m.id == id)
   let m = me?.m ?? blank_mon
   let r = me?.row ?? 0
-  let room = high(ss, r) - mon_h(m)
+  let room = tallest(ss, r) - mon_h(m)
   let cur = clamp(me?.off ?? 0, 0, room).round()
   let pts: [int] = [0, (room / 2).round(), room]
   let to: int? = mates(ss, r).len > 1 && room > 0 ? (dir < 0 ? pts.filter(p => p < cur).last : pts.filter(p => p > cur).first) : null
@@ -635,7 +635,7 @@ fn dragged_to(ms: [Mon], id: text, x: int, y: int) -> [Mon] {
   let into = rs.find(r => cy >= band_top(ss, r) && cy < band_end(ss, r))
   let above = rs.filter(r => band_top(ss, r) <= cy)
   let dest = into ?? (above.len == 0 ? (rs.first ?? 0) - 1 : (above.last ?? 0) + 1)
-  let room = max(high(ss, dest), mon_h(m)).round() - mon_h(m)
+  let room = max(tallest(ss, dest), mon_h(m)).round() - mon_h(m)
   let off = nearest([0, (room / 2).round(), room], y - band_top(ss, dest))
   let me = Seat(m: moved_to(m, x, y), row: dest, off: 0, free: false)
   let near = ss.filter(s => s.row == dest - 1 || s.row == dest + 1)

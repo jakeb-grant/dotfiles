@@ -254,6 +254,7 @@ let ten_ws: [int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 let found_rec = [Command(id: "rec", name: "Record screen", glyph: "screen_record")].fuzzy(query, c => c.name)
 let found_upkeep = [Command(id: "upkeep", name: "Upkeep: packages, updates, news, firmware", glyph: "deployed_code_update")].fuzzy(query, c => c.name)
+let found_todo = [Command(id: "todo", name: "Todo: tasks, steps, notes", glyph: "checklist")].fuzzy(query, c => c.name)
 // the Bluetooth device selected (the switch is row 0, then paired, then nearby)
 let picked_bt: BluetoothDevice? = view == bt && !is_sum && sel >= 1 ? found_paired.skip(sel - 1).first?.item : null
 // the app selected, here or in home search, and a window of it already open
@@ -703,6 +704,7 @@ panel Launcher {
             for m in found_parts key m.item.letter { Part m.item }
             RecordRow {}
             UpkeepRow {}
+            TodoLaunch {}
           }
           if view == home && query != "" {
             for m in lead_parts key m.item.letter { Part m.item }
@@ -710,6 +712,7 @@ panel Launcher {
             for m in late_parts key m.item.letter { Part m.item }
             for m in found_rec key m.item.id { RecordRow {} }
             for m in found_upkeep key m.item.id { UpkeepRow {} }
+            for m in found_todo key m.item.id { TodoLaunch {} }
             for m in spaces.found_spaces key m.item.id { SpaceRow m }
             for m in found_powers key m.item.id { PowerRow m }
           }
@@ -900,7 +903,7 @@ fn enter_does(ap: AccessPoint?, at: int) -> text {
     : "open"
 }
 
-// home: the pages, then Record screen and Upkeep; searched, the rows as the list has them
+// home: the pages, then Record screen, Upkeep and Todo; searched, the rows as the list has them
 fn home_does(at: int) -> text {
   let rec = record.recording ? "stop" : "record"
   let upto_rec = lead_parts.len + hit_list.len + late_parts.len + found_rec.len
@@ -909,8 +912,8 @@ fn home_does(at: int) -> text {
     : at < lead_parts.len + hit_list.len ? "launch"
     : at < lead_parts.len + hit_list.len + late_parts.len ? "open"
     : at < upto_rec ? rec
-    : at < upto_rec + found_upkeep.len ? "open"
-    : at < upto_rec + found_upkeep.len + spaces.found_spaces.len ? "go"
+    : at < upto_rec + found_upkeep.len + found_todo.len ? "open"
+    : at < upto_rec + found_upkeep.len + found_todo.len + spaces.found_spaces.len ? "go"
     : "run"
 }
 
@@ -982,6 +985,18 @@ component UpkeepRow {
       : join(" · ", upkeep.pending > 0 ? num(upkeep.pending, 0) + (upkeep.pending == 1 ? " update" : " updates") : null,
         upkeep.fw_pending > 0 ? num(upkeep.fw_pending, 0) + " firmware" : null,
         upkeep.alerts > 0 ? num(upkeep.alerts, 0) + " news to read first" : null)
+  }
+}
+
+// Todo's window (todo.strand): what is open, overdue and due today
+component TodoLaunch {
+  Row {
+    on activate { todo.open = true; open = false }
+    Glyph "checklist"
+    text "Todo" { color: $fg; grow: 1 }
+    Aside todo.open_n == 0 ? "nothing to do"
+      : join(" · ", num(todo.open_n, 0) + " open", todo.late_n > 0 ? num(todo.late_n, 0) + " overdue" : null,
+        todo.due_n > 0 ? num(todo.due_n, 0) + " due today" : null)
   }
 }
 

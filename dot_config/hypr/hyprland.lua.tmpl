@@ -91,6 +91,7 @@ end)
 -- Applications
 hl.bind(mod .. " + Space",         hl.dsp.exec_cmd("strand toggle launcher.open"), { description = "Shell: Launcher" })
 hl.bind(mod .. " + V",             hl.dsp.exec_cmd("strand toggle launcher.clipboard_key"), { description = "Shell: Clipboard" })
+hl.bind(mod .. " + D",             hl.dsp.exec_cmd("strand toggle todo.open"), { description = "Shell: Todo" })
 hl.bind("XF86PowerOff",            hl.dsp.exec_cmd("strand toggle launcher.power_key"), { description = "Shell: Power" })
 hl.bind(mod .. " + Return",        hl.dsp.exec_cmd(terminal), { description = "Apps: Terminal" })
 hl.bind(mod .. " + SHIFT + B",     hl.dsp.exec_cmd("xdg-open https://"), { description = "Apps: Browser" })

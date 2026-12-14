@@ -7,7 +7,7 @@ Chezmoi-managed dotfiles for my Hyprland desktop. A palette-driven theme system 
 ## Features
 
 - **Window Manager**: Hyprland
-- **Desktop Shell**: [Strand](https://strand.jacobgrant.dev) (island bar, launcher, notifications, lock screen, polkit password prompt, wallpaper picker, screen recording, Upkeep package manager; hyprlock is the fallback locker)
+- **Desktop Shell**: [Strand](https://strand.jacobgrant.dev) (island bar, launcher, notifications, lock screen, polkit password prompt, wallpaper picker, screen recording, Upkeep package manager, Todo list; hyprlock is the fallback locker)
 - **Terminal**: Kitty (its drag-and-drop protocol lets Yazi drag files in and out)
 - **Editor**: Zed with hand-crafted themes per palette
 - **File Manager**: Yazi, in Kitty (Super+Shift+F)
@@ -59,6 +59,8 @@ dot_config/
 │   ├── monitors.strand     # Monitor profiles, the launcher's Displays page
 │   ├── notify.strand       # Notification server
 │   ├── record.strand       # Screen recording (wf-recorder)
+│   ├── todo.strand         # Todo: tasks with tags, dates, steps and notes, and their archive
+│   ├── todo/               # Its date words and add-line shorthand
 │   ├── ui.strand           # The rows, keycaps and pane titles every window shares
 │   ├── upkeep.strand       # Upkeep: updates, installed, orphans, search
 │   ├── upkeep/             # Its News and Firmware tabs

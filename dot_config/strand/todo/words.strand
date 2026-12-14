@@ -1,0 +1,173 @@
+// words.strand: what the Todo window (todo.strand) reads from what is typed, and
+// how it says dates back. A date is "2026-12-20" text, since a settings file reads
+// no Date: `day_n` makes one a number to compare, `date_of` a Date to move by days
+// and months. Dates typed: today, tom, fri (the next one), 12/20 (the next one),
+// 2027-01-05, +3, 3d, 2w, 1m, 1y, none. The add line's shorthand:
+// `Call the dentist #health !high @fri ~monthly`.
+
+let today = clock.today
+let week_days: [text] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+// --- dates ------------------------------------------------------------------------
+
+// "2026-12-20" (and "2026-12-20 14:05") as 20261220; 0 for none
+fn day_n(s: text) -> int { (number(s.slice(0, 10).replace("-", "")) ?? 0).round() }
+fn ymd(d: Date) -> text { d.format("%F") }
+fn today_n() -> int { day_n(ymd(today)) }
+// a day as a Date: the first of this month moved to it, so no month's end clips it
+fn date_at(y: int, m: int, d: int) -> Date {
+  today.month_start().add(months: (y - today.year) * 12 + m - today.month).add(days: d - 1)
+}
+fn date_of(s: text) -> Date {
+  let n = day_n(s)
+  date_at((n / 10000).floor(), ((n % 10000) / 100).floor(), n % 100)
+}
+// days from today to the next weekday `wd` (1 Monday … 7 Sunday), never today
+fn ahead(wd: int) -> int {
+  let a = (wd - today.weekday + 7) % 7
+  a == 0 ? 7 : a
+}
+// month `m` day `d`, this year's or, gone by, next year's
+fn next_md(m: int, d: int) -> text {
+  let x = date_at(today.year, m, d)
+  ymd(day_n(ymd(x)) < today_n() ? date_at(today.year + 1, m, d) : x)
+}
+
+// a date typed, as "2026-12-20"; "" for none; null when it is no date
+fn due_in(w: text) -> text? {
+  let s = w.lower().trim()
+  let wd = week_days.index_of(d => s.len >= 3 && d.starts_with(s))
+  let n = s.len >= 2 ? number(s.slice(0, s.len - 1)) : null
+  let unit = s.len >= 2 ? s.slice(s.len - 1) : ""
+  let md = s.split("/")
+  let iso = s.split("-")
+  let m = (number(md.first ?? "") ?? 0).round()
+  let d = (number(md.last ?? "") ?? 0).round()
+  s == "" || s == "none" || s == "-" ? ""
+    : s == "today" || s == "tod" ? ymd(today)
+    : s == "tom" || s == "tmr" || s == "tomorrow" ? ymd(today.add(days: 1))
+    : wd != null ? ymd(today.add(days: ahead((wd ?? 0) + 1)))
+    : s.starts_with("+") && number(s.slice(1)) != null ? ymd(today.add(days: (number(s.slice(1)) ?? 0).round()))
+    : n != null && unit == "d" ? ymd(today.add(days: (n ?? 0).round()))
+    : n != null && unit == "w" ? ymd(today.add(days: 7 * (n ?? 0).round()))
+    : n != null && unit == "m" ? ymd(today.add(months: (n ?? 0).round()))
+    : n != null && unit == "y" ? ymd(today.add(years: (n ?? 0).round()))
+    : md.len == 2 && m >= 1 && m <= 12 && d >= 1 && d <= 31 ? next_md(m, d)
+    : iso.len == 3 && day_n(s) > 19000101 && (number(iso.skip(1).first ?? "") ?? 0) >= 1 && (number(iso.skip(1).first ?? "") ?? 0) <= 12
+      ? ymd(date_of(s))
+    : null
+}
+
+fn every_in(w: text) -> Every? {
+  let s = w.lower()
+  s == "daily" || s == "day" || s == "d" ? daily
+    : s == "weekly" || s == "week" || s == "w" ? weekly
+    : s == "monthly" || s == "month" || s == "m" ? monthly
+    : s == "yearly" || s == "year" || s == "y" || s == "annually" ? yearly
+    : s == "none" || s == "never" || s == "" ? never
+    : null
+}
+
+fn pri_in(w: text) -> Pri? {
+  let s = w.lower()
+  s == "" || s == "!" || s == "high" || s == "h" || s == "1" ? high
+    : s == "normal" || s == "n" || s == "2" ? normal
+    : s == "low" || s == "l" || s == "3" ? low
+    : null
+}
+
+// the date a repeating task is due next: one step after it was due, or, if that has
+// gone by, the first such day after today (a weekly one keeping its weekday, a
+// monthly one its day of the month)
+fn next_due(t: Task) -> text {
+  let base = t.due == "" ? today : date_of(t.due)
+  let nd: Date = match t.every {
+    daily => later(base.add(days: 1), today.add(days: 1))
+    weekly => later(base.add(days: 7), today.add(days: ahead(base.weekday)))
+    monthly => later(base.add(months: 1), month_on(base))
+    yearly => later(base.add(years: 1), year_on(base))
+    never => base
+  }
+  ymd(nd)
+}
+fn later(a: Date, b: Date) -> Date { day_n(ymd(a)) > today_n() ? a : b }
+fn month_on(base: Date) -> Date {
+  let c = base.add(months: (today.year - base.year) * 12 + today.month - base.month)
+  day_n(ymd(c)) > today_n() ? c : c.add(months: 1)
+}
+fn year_on(base: Date) -> Date {
+  let c = base.add(years: today.year - base.year)
+  day_n(ymd(c)) > today_n() ? c : c.add(years: 1)
+}
+
+// --- saying them back ---------------------------------------------------------------
+
+// short, for a row: today, tomorrow, yesterday, Fri (this week), 18 Dec, 3 Jan 2027
+fn due_text(s: text) -> text {
+  let n = day_n(s)
+  s == "" ? ""
+    : n == today_n() ? "today"
+    : n == day_n(ymd(today.add(days: 1))) ? "tomorrow"
+    : n == day_n(ymd(today.add(days: -1))) ? "yesterday"
+    : n > today_n() && n <= day_n(ymd(today.add(days: 6))) ? date_of(s).format("%a")
+    : (n / 10000).floor() == today.year ? date_of(s).format("%-d %b")
+    : date_of(s).format("%-d %b %Y")
+}
+// whole, for the pane: Friday 18 December 2026
+fn due_long(s: text) -> text { s == "" ? "" : date_of(s).format("%A %-d %B %Y") }
+// a time something was added or done: "today 14:05", "18 Dec 14:05"
+fn at_text(s: text) -> text {
+  s == "" ? "" : due_text(s.slice(0, 10)) + (s.len > 11 ? " " + s.slice(11) : "")
+}
+fn every_text(e: Every) -> text {
+  let x = match e {
+    daily => "every day"
+    weekly => "every week"
+    monthly => "every month"
+    yearly => "every year"
+    never => ""
+  }
+  x
+}
+fn pri_text(p: Pri) -> text {
+  let x = match p {
+    high => "high priority"
+    normal => ""
+    low => "low priority"
+  }
+  x
+}
+
+// --- the add line ---------------------------------------------------------------------
+
+// a line typed, its marks read: `#tag` (any number), `!high` `!low` `!` (high), `@date`,
+// `~weekly`; the rest is its name. Null where the line does not say. A mark that does not
+// read is `bad`, and nothing is done with the line
+type Parsed { title: text; tags: [text]; pri: Pri?; due: text?; every: Every?; bad: text }
+
+fn is_mark(w: text) -> bool {
+  (w.starts_with("#") && w.len > 1) || w.starts_with("@") || w.starts_with("~")
+    || (w.starts_with("!") && pri_in(w.slice(1)) != null)
+}
+fn tag_of(w: text) -> text { (w.starts_with("#") ? w.slice(1) : w).lower() }
+fn parsed(line: text) -> Parsed {
+  let words = line.split(" ").filter(w => w != "")
+  let dues = words.filter(w => w.starts_with("@")).map(w => w.slice(1))
+  let pris = words.filter(w => w.starts_with("!") && pri_in(w.slice(1)) != null).map(w => w.slice(1))
+  let evs = words.filter(w => w.starts_with("~")).map(w => w.slice(1))
+  Parsed(
+    title: words.filter(w => !is_mark(w)).join(" "),
+    tags: words.filter(w => w.starts_with("#") && w.len > 1).map(w => tag_of(w)).distinct(),
+    pri: pris.len == 0 ? null : pri_in(pris.last ?? ""),
+    due: dues.len == 0 ? null : due_in(dues.last ?? ""),
+    every: evs.len == 0 ? null : every_in(evs.last ?? ""),
+    bad: words.filter(w => (w.starts_with("@") && due_in(w.slice(1)) == null) || (w.starts_with("~") && every_in(w.slice(1)) == null)).join(" "))
+}
+// what a line will do, said back as it is typed
+fn parsed_text(p: Parsed) -> text {
+  p.bad != "" ? "not understood: " + p.bad
+    : join("  ·  ", p.tags.len > 0 ? p.tags.map(g => "#" + g).join(" ") : null,
+      p.pri != null && p.pri != normal ? pri_text(p.pri ?? normal) : null,
+      p.due != null ? ((p.due ?? "") == "" ? "no date" : "due " + due_text(p.due ?? "")) : null,
+      p.every != null ? ((p.every ?? never) == never ? "no repeat" : every_text(p.every ?? never)) : null)
+}

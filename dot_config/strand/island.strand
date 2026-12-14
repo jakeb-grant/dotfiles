@@ -510,6 +510,16 @@ component Status {
         Sym "radio_button_checked" { tint: danger; tip: "Recording the screen: click to stop" }
       }
     }
+    // things to do, overdue (orange) or due today: a click opens Todo
+    if todo.late_n + todo.due_n > 0 {
+      row { cursor: pointer; on click { todo.open = true }
+        Sym "checklist" {
+          tint: todo.late_n > 0 ? warn : dim
+          tip: join(", ", todo.late_n > 0 ? num(todo.late_n, 0) + " overdue" : null,
+            todo.due_n > 0 ? num(todo.due_n, 0) + " due today" : null) + ": click for Todo"
+        }
+      }
+    }
     // updates waiting (packages or firmware), or Arch news that asks for a hand first: a
     // click opens Upkeep
     if upkeep.pending > 0 || upkeep.fw_pending > 0 || upkeep.alerts > 0 {

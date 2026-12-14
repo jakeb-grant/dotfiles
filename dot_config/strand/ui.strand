@@ -80,6 +80,16 @@ component Caption(t: text) {
   text t.upper() { color: $fg.alpha(0.5); font: sans 11px 600; ellipsis: end }
 }
 
+// a pane's fact: what it is, and its value; nothing when it has none
+component Fact(k: text, v: text) {
+  if v != "" {
+    row { gap: 10; align: start
+      text k { color: $fg.alpha(0.45); width: 92; shrink: 0; font: sans 12px 600 }
+      text v { color: $fg.alpha(0.8); grow: 1; shrink: 1; max_lines: 3; ellipsis: end; font: sans 12px 500 }
+    }
+  }
+}
+
 component Detail(t: text) {
   text t { color: $fg.alpha(0.5); max_lines: 1; ellipsis: end }
 }

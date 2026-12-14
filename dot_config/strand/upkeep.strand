@@ -773,15 +773,6 @@ component InfoPane(r: Item?) {
   }
 }
 
-component Fact(k: text, v: text) {
-  if v != "" {
-    row { gap: 10; align: start
-      text k { color: $fg.alpha(0.45); width: 92; shrink: 0; font: sans 12px 600 }
-      text v { color: $fg.alpha(0.8); grow: 1; shrink: 1; max_lines: 3; ellipsis: end; font: sans 12px 500 }
-    }
-  }
-}
-
 // the change running, or how the last one went: its output as it comes
 component JobPane {
   let ok = job_end == 0

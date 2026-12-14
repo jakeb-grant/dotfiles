@@ -1,0 +1,844 @@
+// todo.strand: Todo, the things to get done, in a window of its own. A task has tags,
+// each in a colour of the palette, a priority, a date it is due and a repeat, steps
+// under it and notes beside it. Checked off, it waits a few seconds (Space again takes
+// it back), then goes to the Archive with when it was done; `x` archives one undone, as
+// dropped. A repeating one is archived for that time and comes straight back with its
+// next date. The views: Today (overdue and due today), Upcoming (everything with a
+// date, soonest first), All, one for each tag, and the Archive. All and a tag's view
+// keep the order given them (Alt+↑ ↓); Today and Upcoming sort by date, then priority.
+//
+// The tasks and tags are ~/.local/share/todo/todo.toml, the archive archive.toml beside
+// it: plain TOML, edited by hand as well, the window following a save. A task written
+// there needs only its title (it is given an id). The date words and the add line's
+// shorthand are in todo/words.strand.
+// Open it with Super+D (strand toggle todo.open), the launcher's Todo row, or the
+// island's checklist, shown while something is due.
+
+export state open = false
+
+// --- the files ---------------------------------------------------------------------
+
+// the first of each is what a task written by hand without it gets
+enum Pri { normal, high, low }
+enum Every { never, daily, weekly, monthly, yearly }
+enum Hue { red, orange, yellow, green, cyan, blue, magenta }
+// a tag and its colour
+type Label { name: text; hue: Hue }
+type Step { text: text; done: bool }
+// `due` is "2026-12-20", `added` and `done` that and the time ("2026-12-20 14:05");
+// `done` is empty until it is checked; `dropped`, archived without being done
+type Task {
+  id: int; title: text; tags: [text]; pri: Pri; due: text; every: Every; added: text
+  done: text; dropped: bool; notes: [text]; steps: [Step]
+}
+state book from "~/.local/share/todo/todo.toml" { next_id: int = 1; tags: [Label] = []; tasks: [Task] = [] }
+state history from "~/.local/share/todo/archive.toml" { tasks: [Task] = [] }
+
+let no_tasks: [Task] = []
+let no_steps: [Step] = []
+let no_words: [text] = []
+let no_task = Task(id: -1, title: "", tags: no_words, pri: normal, due: "", every: never, added: "", done: "",
+  dropped: false, notes: no_words, steps: no_steps)
+
+// A task with one thing changed: each writes every field (Strand has no copy with a
+// field changed: strand-issues.md)
+fn with_id(t: Task, x: int) -> Task {
+  Task(id: x, title: t.title, tags: t.tags, pri: t.pri, due: t.due, every: t.every, added: t.added, done: t.done, dropped: t.dropped, notes: t.notes, steps: t.steps)
+}
+fn with_tags(t: Task, x: [text]) -> Task {
+  Task(id: t.id, title: t.title, tags: x, pri: t.pri, due: t.due, every: t.every, added: t.added, done: t.done, dropped: t.dropped, notes: t.notes, steps: t.steps)
+}
+fn with_pri(t: Task, x: Pri) -> Task {
+  Task(id: t.id, title: t.title, tags: t.tags, pri: x, due: t.due, every: t.every, added: t.added, done: t.done, dropped: t.dropped, notes: t.notes, steps: t.steps)
+}
+fn with_due(t: Task, due: text, every: Every) -> Task {
+  Task(id: t.id, title: t.title, tags: t.tags, pri: t.pri, due: due, every: every, added: t.added, done: t.done, dropped: t.dropped, notes: t.notes, steps: t.steps)
+}
+fn with_done(t: Task, done: text, dropped: bool) -> Task {
+  Task(id: t.id, title: t.title, tags: t.tags, pri: t.pri, due: t.due, every: t.every, added: t.added, done: done, dropped: dropped, notes: t.notes, steps: t.steps)
+}
+fn with_notes(t: Task, x: [text]) -> Task {
+  Task(id: t.id, title: t.title, tags: t.tags, pri: t.pri, due: t.due, every: t.every, added: t.added, done: t.done, dropped: t.dropped, notes: x, steps: t.steps)
+}
+fn with_steps(t: Task, x: [Step]) -> Task {
+  Task(id: t.id, title: t.title, tags: t.tags, pri: t.pri, due: t.due, every: t.every, added: t.added, done: t.done, dropped: t.dropped, notes: t.notes, steps: x)
+}
+// a line typed over it: a new name if it has one, its tags added, the rest as it says
+fn renamed(t: Task, p: Parsed) -> Task {
+  Task(id: t.id, title: p.title != "" ? p.title : t.title, tags: (t.tags + p.tags).distinct(), pri: p.pri ?? t.pri,
+    due: p.due ?? t.due, every: p.every ?? t.every, added: t.added, done: t.done, dropped: t.dropped, notes: t.notes, steps: t.steps)
+}
+// a repeating task done: back with its next date, its steps unchecked
+fn rolled(t: Task) -> Task {
+  Task(id: t.id, title: t.title, tags: t.tags, pri: t.pri, due: next_due(t), every: t.every, added: t.added, done: "", dropped: false,
+    notes: t.notes, steps: t.steps.map(s => Step(text: s.text, done: false)))
+}
+fn toggled(ss: [Step], i: int) -> [Step] {
+  ss.take(i) + ss.skip(i).take(1).map(s => Step(text: s.text, done: !s.done)) + ss.skip(i + 1)
+}
+fn swapped(ss: [Step], i: int, j: int) -> [Step] {
+  ss.reduce(no_steps, (acc, s) => acc + [acc.len == i ? (ss.skip(j).first ?? s) : acc.len == j ? (ss.skip(i).first ?? s) : s])
+}
+fn put_before(ts: [Task], id: int, other: int) -> [Task] {
+  let mine = ts.filter(x => x.id == id)
+  ts.filter(x => x.id != id).reduce(no_tasks, (acc, x) => x.id == other ? acc + mine + [x] : acc + [x])
+}
+fn put_after(ts: [Task], id: int, other: int) -> [Task] {
+  let mine = ts.filter(x => x.id == id)
+  ts.filter(x => x.id != id).reduce(no_tasks, (acc, x) => x.id == other ? acc + [x] + mine : acc + [x])
+}
+fn pri_after(p: Pri) -> Pri {
+  let x: Pri = match p {
+    normal => high
+    high => low
+    low => normal
+  }
+  x
+}
+fn every_after(e: Every) -> Every {
+  let x: Every = match e {
+    never => daily
+    daily => weekly
+    weekly => monthly
+    monthly => yearly
+    yearly => never
+  }
+  x
+}
+fn every_word(e: Every) -> text {
+  let x = match e {
+    never => ""
+    daily => "daily"
+    weekly => "weekly"
+    monthly => "monthly"
+    yearly => "yearly"
+  }
+  x
+}
+
+// --- tags --------------------------------------------------------------------------
+
+// a tag's colour is one of the palette's hues, so a theme recolours it
+let hues: [Hue] = [red, orange, yellow, green, cyan, blue, magenta]
+fn hue_col(h: Hue) -> color {
+  let c = match h {
+    red => $red
+    orange => $orange
+    yellow => $yellow
+    green => $green
+    cyan => $cyan
+    blue => $blue
+    magenta => $magenta
+  }
+  c
+}
+fn tag_col(name: text) -> color {
+  let g = book.tags.find(x => x.name == name)
+  g == null ? $fg.alpha(0.45) : hue_col(g?.hue ?? blue)
+}
+// a new tag's: the first hue no tag has, else round again
+fn fresh_hue(gs: [Label]) -> Hue { hues.find(h => !gs.any(g => g.hue == h)) ?? hues.skip(gs.len % hues.len).first ?? blue }
+fn labelled(gs: [Label], names: [text]) -> [Label] {
+  names.reduce(gs, (acc, n) => acc.any(g => g.name == n) ? acc : acc + [Label(name: n, hue: fresh_hue(acc))])
+}
+fn hue_after(h: Hue) -> Hue { hues.skip(((hues.index_of(x => x == h) ?? 0) + 1) % hues.len).first ?? blue }
+
+// --- keeping the files right ---------------------------------------------------------
+
+let today_s = clock.today.format("%F")
+let today_d = day_n(today_s)
+
+// a task written by hand has no id (0), or one another has: each gets a new one
+let top_id = book.tasks.reduce(0, (m, t) => t.id > m ? t.id : m)
+let misnumbered = book.tasks.any(t => t.id <= 0) || book.tasks.map(t => t.id).distinct().len < book.tasks.len
+  || book.next_id <= top_id
+state fix_n = 0
+on change misnumbered { if misnumbered { fix_n += 1 } }
+on change fix_n {
+  if misnumbered {
+    let base = top_id + 1 > book.next_id ? top_id + 1 : book.next_id
+    book.tasks = book.tasks.reduce(no_tasks, (acc, t) => acc + [t.id <= 0 || acc.any(a => a.id == t.id) ? with_id(t, base + acc.len) : t])
+    book.next_id = base + book.tasks.len
+  }
+}
+
+// what is checked goes to the archive 4 s after the last check (Space again in that time
+// takes it back); a repeating one is archived as done and comes back with its next date
+let done_ids = book.tasks.filter(t => t.done != "").map(t => num(t.id, 0)).join(" ")
+state sweep_n = 0
+on change done_ids after 4s { sweep_n += 1 }
+on change sweep_n {
+  let finished = book.tasks.filter(t => t.done != "")
+  if finished.len > 0 {
+    history.tasks = finished.map(t => with_done(t, t.done, false)) + history.tasks
+    book.tasks = book.tasks.filter(t => t.done == "" || t.every != never).map(t => t.done == "" ? t : rolled(t))
+  }
+}
+// at start: ids for tasks written by hand, and what was left checked
+after 1s while true { fix_n += 1; sweep_n += 1 }
+
+// what the island and the launcher show
+export let late_n = book.tasks.count(t => t.done == "" && t.due != "" && day_n(t.due) < today_d)
+export let due_n = book.tasks.count(t => t.done == "" && t.due != "" && day_n(t.due) == today_d)
+export let open_n = book.tasks.count(t => t.done == "")
+
+// --- the views ---------------------------------------------------------------------
+
+// "today", "upcoming", "all", "#<tag>" or "archive"
+state view = "today" persist
+let views: [text] = ["today", "upcoming", "all"] + book.tags.map(g => "#" + g.name) + ["archive"]
+let at_view = views.contains(view) ? view : "all"
+let in_archive = at_view == "archive"
+let tag_view = at_view.starts_with("#") ? at_view.slice(1) : ""
+let by_date = at_view == "today" || at_view == "upcoming"
+
+fn view_title(v: text) -> text {
+  v == "today" ? "Today" : v == "upcoming" ? "Upcoming" : v == "all" ? "All" : v == "archive" ? "Archive" : v.slice(1)
+}
+fn view_glyph(v: text) -> text {
+  v == "today" ? "today" : v == "upcoming" ? "date_range" : v == "all" ? "checklist" : v == "archive" ? "inventory_2" : "label"
+}
+fn in_view(t: Task, v: text) -> bool {
+  v == "today" ? t.due != "" && day_n(t.due) <= today_d : v == "upcoming" ? t.due != "" : v == "all" ? true : t.tags.contains(v.slice(1))
+}
+fn view_n(v: text) -> int { v == "archive" ? history.tasks.len : book.tasks.count(t => t.done == "" && in_view(t, v)) }
+
+state filter = ""
+fn has_text(t: Task, f: text) -> bool {
+  f == "" || join(" ", t.title, t.tags.join(" "), t.notes.join(" "), t.steps.map(s => s.text).join(" ")).lower().contains(f.lower())
+}
+fn soon(t: Task) -> int { day_n(t.due) * 10 + (t.pri == high ? 0 : t.pri == normal ? 1 : 2) }
+let shown: [Task] = in_archive ? history.tasks.filter(t => has_text(t, filter)).sort_by(t => t.done).reverse()
+  : by_date ? book.tasks.filter(t => in_view(t, at_view) && has_text(t, filter)).sort_by(t => soon(t))
+  : book.tasks.filter(t => in_view(t, at_view) && has_text(t, filter))
+
+// the list's rows: each task, its steps under it unless it is folded (none in the archive)
+type TodoRow { key: text; task: Task; step: int }
+let no_rows: [TodoRow] = []
+state folded: [int: bool] = [] persist
+let rows: [TodoRow] = in_archive ? shown.map(t => TodoRow(key: t.done + " " + num(t.id, 0), task: t, step: -1))
+  : shown.reduce(no_rows, (acc, t) => acc + [TodoRow(key: num(t.id, 0), task: t, step: -1)]
+    + ((folded[t.id] ?? false) ? no_rows
+      : t.steps.reduce(no_rows, (ss, s) => ss + [TodoRow(key: num(t.id, 0) + "." + num(ss.len, 0), task: t, step: ss.len)])))
+let row_keys = rows.map(r => r.key).join(" ")
+
+state at = 0                    // the selected row
+let cur: TodoRow? = rows.skip(at).first
+let cur_task: Task? = cur?.task
+let cid = cur_task?.id ?? -1
+let cstep = cur?.step ?? -1
+let cur_step: Step? = cstep < 0 ? null : (cur_task?.steps ?? no_steps).skip(cstep).first
+let editable = !in_archive && cur_task != null
+
+// --- typing ------------------------------------------------------------------------
+
+// what the line over the list is typing: a task to add, a new name (a step's, or a task's
+// with its marks), a date, tags, a step, a note, a tag's new name, or what to find
+enum Typing { off, adding, naming, dating, tagging, stepping, noting, retagging, finding }
+state typing: Typing = off
+state entry = ""
+state note_at = -1              // the note being changed; -1 adds one
+state want = ""                 // a row to select once it is there
+state del_armed = ""            // the row Del was pressed on once: again deletes it
+state msg = ""
+state msg_bad = false
+on change msg after 5s { msg = "" }
+on change want after 1s { want = "" }    // one that never came (a task added out of the view)
+on change del_armed after 3s { del_armed = "" }
+on change at_view { filter = ""; if typing == finding || typing == retagging { typing = off } }
+on change open { if !open { typing = off; entry = "" } }
+
+// a date line's words each a date (`@`), unless a repeat (`~`)
+fn date_line(e: text) -> text {
+  e.split(" ").filter(w => w != "").map(w => w.starts_with("~") || w.starts_with("@") ? w : "@" + w).join(" ")
+}
+fn bar_glyph() -> text {
+  let g = match typing {
+    off => in_archive ? "search" : "add"
+    adding => "add"
+    naming => "edit"
+    dating => "event"
+    tagging => "label"
+    stepping => "subdirectory_arrow_right"
+    noting => "notes"
+    retagging => "label"
+    finding => "search"
+  }
+  g
+}
+fn bar_hint() -> text {
+  let title = cur_task?.title ?? ""
+  let h = match typing {
+    off => ""
+    adding => "Call the dentist #health !high @fri ~monthly"
+    naming => cstep >= 0 ? "The step (empty removes it)" : "Its name; #tag !high @date ~weekly change those too"
+    dating => "today, tom, fri, 12/20, +3, 2w, none; ~weekly repeats it"
+    tagging => "Its tags: home work (empty for none)"
+    stepping => "A step of " + title
+    noting => note_at >= 0 ? "The note (empty removes it)" : "A note on " + title
+    retagging => "The tag's new name (one there already: they merge)"
+    finding => "Find in " + view_title(at_view)
+  }
+  h
+}
+
+// what a line will do, said beside it as it is typed
+let said = typing == adding || typing == naming || typing == dating ? parsed_text(parsed(typing == dating ? date_line(entry) : entry)) : ""
+
+let sans = island.sans
+let mono = island.mono
+let wash = island.is_dark ? 1.0 : 2.0
+let row_h = ui.row_h
+
+// a key, or a click on its hint
+state cmd = ""
+state cmd_n = 0
+
+window Todo {
+  title: "Todo"; app_id: "todo"; open: <-> open
+  width: 1060; height: 680; min_width: 760; min_height: 420
+  bg: $surface_lowest; color: $fg; font: sans 14px 500
+
+  on change results.selected_index { at = results.selected_index ?? 0 }
+  on change at_view { results.select(0) }
+  on change row_keys {
+    if want != "" {
+      results.select(rows.index_of(r => r.key == want) ?? at)
+      want = ""
+    }
+  }
+
+  on change cmd_n {
+    let c = cmd
+    let tk = cur_task ?? no_task
+    if c == "close" { open = false }
+    else if c == "esc" { if filter != "" { filter = "" } else { open = false } }
+    else if c == "cancel" {
+      if typing == finding { filter = "" }
+      typing = off; entry = ""; note_at = -1
+    }
+    else if c == "next_view" { view = views.skip(((views.index_of(v => v == at_view) ?? 0) + 1) % views.len).first ?? "all" }
+    else if c == "prev_view" { view = views.skip(((views.index_of(v => v == at_view) ?? 0) + views.len - 1) % views.len).first ?? "all" }
+    else if c == "find" { typing = finding }
+    else if c == "add" {
+      if in_archive { msg = "The archive takes no new tasks: Tab to another view"; msg_bad = false }
+      else { typing = adding; entry = "" }
+    }
+    else if !editable && c != "commit" && c != "check" && c != "delete" && c != "retag" {
+      if in_archive && c != "" { msg = "The archive keeps tasks as they were: Space puts one back"; msg_bad = false }
+    }
+    // --- changing the task selected
+    else if c == "name" { typing = naming; entry = cstep >= 0 ? (cur_step?.text ?? "") : tk.title }
+    else if c == "date" { typing = dating; entry = join(" ", tk.due != "" ? tk.due : null, tk.every != never ? "~" + every_word(tk.every) : null) }
+    else if c == "tags" { typing = tagging; entry = tk.tags.join(" ") }
+    else if c == "step" { typing = stepping; entry = "" }
+    else if c == "note" { typing = noting; entry = ""; note_at = -1 }
+    else if c == "pri" { book.tasks = book.tasks.map(x => x.id != cid ? x : with_pri(x, pri_after(x.pri))) }
+    else if c == "repeat" {
+      let e = every_after(tk.every)
+      book.tasks = book.tasks.map(x => x.id != cid ? x : with_due(x, x.due == "" && e != never ? today_s : x.due, e))
+    }
+    else if c == "hue" {
+      let name = tag_view != "" ? tag_view : tk.tags.first ?? ""
+      if name == "" { msg = "It has no tag to colour: t gives it one"; msg_bad = false }
+      else { book.tags = book.tags.map(g => g.name != name ? g : Label(name: g.name, hue: hue_after(g.hue))) }
+    }
+    else if c == "fold" { folded[cid] = true; want = num(cid, 0) }
+    else if c == "unfold" { folded.remove(cid) }
+    else if c == "drop" {
+      if cstep >= 0 { msg = "Del removes a step"; msg_bad = false }
+      // checked already: archived now, as done
+      else if tk.done != "" { sweep_n += 1 }
+      else {
+        history.tasks = [with_done(tk, clock.format("%F %H:%M"), true)] + history.tasks
+        book.tasks = book.tasks.filter(x => x.id != cid)
+        msg = "Archived, not done: " + tk.title; msg_bad = false
+      }
+    }
+    else if c == "up" || c == "down" {
+      if cstep >= 0 {
+        let j = c == "up" ? cstep - 1 : cstep + 1
+        if j >= 0 && j < tk.steps.len {
+          book.tasks = book.tasks.map(x => x.id != cid ? x : with_steps(x, swapped(x.steps, cstep, j)))
+          want = num(cid, 0) + "." + num(j, 0)
+        }
+      } else if by_date {
+        msg = "Today and Upcoming go by date: reorder in All or a tag's view"; msg_bad = false
+      } else {
+        let i = shown.index_of(x => x.id == cid) ?? 0
+        let other = shown.skip(c == "up" ? i - 1 : i + 1).first
+        if other != null && (c == "down" || i > 0) {
+          book.tasks = c == "up" ? put_before(book.tasks, cid, other?.id ?? 0) : put_after(book.tasks, cid, other?.id ?? 0)
+          want = num(cid, 0)
+        }
+      }
+    }
+    // --- Space: a step, a task, or (the archive) putting one back
+    if c == "check" {
+      if in_archive && cur_task != null {
+        let back = with_done(tk, "", false)
+        let taken = book.tasks.any(x => x.id == back.id)
+        book.tasks = book.tasks + [taken ? with_id(back, book.next_id) : back]
+        if taken { book.next_id = book.next_id + 1 }
+        history.tasks = history.tasks.filter(x => x != tk)
+        msg = "Put back: " + tk.title; msg_bad = false
+      } else if !in_archive && cstep >= 0 {
+        book.tasks = book.tasks.map(x => x.id != cid ? x : with_steps(x, toggled(x.steps, cstep)))
+      } else if !in_archive && cur_task != null {
+        book.tasks = book.tasks.map(x => x.id != cid ? x : with_done(x, x.done == "" ? clock.format("%F %H:%M") : "", false))
+      }
+    }
+    // --- Del: a step at once; a task, or one archived, only pressed twice; a tag's empty view, the tag
+    if c == "delete" {
+      if cur_task == null && tag_view != "" && filter == "" {
+        book.tags = book.tags.filter(g => g.name != tag_view)
+        msg = "Tag " + tag_view + " removed"; msg_bad = false
+        view = "all"
+      } else if !in_archive && cstep >= 0 {
+        book.tasks = book.tasks.map(x => x.id != cid ? x : with_steps(x, x.steps.take(cstep) + x.steps.skip(cstep + 1)))
+      } else if cur_task != null {
+        let k = cur?.key ?? ""
+        if del_armed != k {
+          del_armed = k
+          msg = "Del again deletes it for good" + (in_archive ? "" : "; x archives it instead"); msg_bad = true
+        } else {
+          if in_archive { history.tasks = history.tasks.filter(x => x != tk) } else { book.tasks = book.tasks.filter(x => x.id != cid) }
+          del_armed = ""
+          msg = "Deleted: " + tk.title; msg_bad = false
+        }
+      }
+    }
+    if c == "retag" {
+      if tag_view != "" { typing = retagging; entry = tag_view }
+      else { msg = "Open a tag's view to rename it"; msg_bad = false }
+    }
+    // --- Enter in the line
+    if c == "commit" {
+      let p = parsed(typing == dating ? date_line(entry) : entry)
+      let line = entry.trim()
+      if typing == finding { typing = off }
+      else if typing != tagging && typing != stepping && typing != noting && typing != retagging && p.bad != "" {
+        msg = "Not understood: " + p.bad; msg_bad = true
+      }
+      else if typing == adding {
+        if line == "" { typing = off }
+        else if p.title == "" { msg = "A task needs a name besides its marks"; msg_bad = true }
+        else {
+          let tags = (tag_view != "" && !p.tags.contains(tag_view) ? [tag_view] : no_words) + p.tags
+          let due = p.due ?? (at_view == "today" ? today_s : "")
+          book.tags = labelled(book.tags, tags)
+          book.tasks = book.tasks + [Task(id: book.next_id, title: p.title, tags: tags, pri: p.pri ?? normal, due: due,
+            every: p.every ?? never, added: clock.format("%F %H:%M"), done: "", dropped: false, notes: no_words, steps: no_steps)]
+          want = num(book.next_id, 0)
+          book.next_id = book.next_id + 1
+          entry = ""
+          if at_view == "upcoming" && due == "" { msg = "Added to All: it has no date"; msg_bad = false }
+        }
+      }
+      else if typing == naming && cstep >= 0 {
+        let s = Step(text: line, done: cur_step?.done ?? false)
+        book.tasks = book.tasks.map(x => x.id != cid ? x : with_steps(x, x.steps.take(cstep) + (line == "" ? no_steps : [s]) + x.steps.skip(cstep + 1)))
+        typing = off
+      }
+      else if typing == naming {
+        book.tags = labelled(book.tags, p.tags)
+        book.tasks = book.tasks.map(x => x.id != cid ? x : renamed(x, p))
+        typing = off
+      }
+      else if typing == dating {
+        let every = p.every ?? (line == "" ? never : tk.every)
+        let due = p.due ?? (line == "" ? "" : tk.due)
+        book.tasks = book.tasks.map(x => x.id != cid ? x : with_due(x, due == "" && every != never ? today_s : due, every))
+        typing = off
+      }
+      else if typing == tagging {
+        let tags = line.replace(",", " ").split(" ").filter(w => w != "" && w != "#").map(w => tag_of(w)).distinct()
+        book.tags = labelled(book.tags, tags)
+        book.tasks = book.tasks.map(x => x.id != cid ? x : with_tags(x, tags))
+        typing = off
+      }
+      else if typing == stepping {
+        if line == "" { typing = off }
+        else {
+          let i = cstep >= 0 ? cstep + 1 : tk.steps.len
+          book.tasks = book.tasks.map(x => x.id != cid ? x : with_steps(x, x.steps.take(i) + [Step(text: line, done: false)] + x.steps.skip(i)))
+          folded.remove(cid)
+          want = num(cid, 0) + "." + num(i, 0)
+          entry = ""
+        }
+      }
+      else if typing == noting {
+        if note_at >= 0 {
+          book.tasks = book.tasks.map(x => x.id != cid ? x : with_notes(x, x.notes.take(note_at) + (line == "" ? no_words : [line]) + x.notes.skip(note_at + 1)))
+          note_at = -1; typing = off
+        } else if line == "" { typing = off }
+        else {
+          book.tasks = book.tasks.map(x => x.id != cid ? x : with_notes(x, x.notes + [line]))
+          entry = ""
+        }
+      }
+      else if typing == retagging {
+        let name = tag_of(line.replace(" ", "-"))
+        let old = tag_view
+        if name == "" || name == old { typing = off }
+        else {
+          let merging = book.tags.any(g => g.name == name)
+          book.tags = merging ? book.tags.filter(g => g.name != old) : book.tags.map(g => g.name != old ? g : Label(name: name, hue: g.hue))
+          book.tasks = book.tasks.map(x => x.tags.contains(old) ? with_tags(x, x.tags.map(g => g == old ? name : g).distinct()) : x)
+          view = "#" + name
+          typing = off
+          if merging { msg = "Merged into " + name; msg_bad = false }
+        }
+      }
+    }
+  }
+
+  when typing == off {
+    on key "j" { results.next() }
+    on key "k" { results.prev() }
+    on key "space" { cmd = "check"; cmd_n += 1 }
+    on key "a" { cmd = "add"; cmd_n += 1 }
+    on key "enter", "e", "f2" { cmd = "name"; cmd_n += 1 }
+    on key "d" { cmd = "date"; cmd_n += 1 }
+    on key "t" { cmd = "tags"; cmd_n += 1 }
+    on key "s" { cmd = "step"; cmd_n += 1 }
+    on key "n" { cmd = "note"; cmd_n += 1 }
+    on key "p" { cmd = "pri"; cmd_n += 1 }
+    on key "r" { cmd = "repeat"; cmd_n += 1 }
+    on key "c" { cmd = "hue"; cmd_n += 1 }
+    on key "x" { cmd = "drop"; cmd_n += 1 }
+    on key "delete" { cmd = "delete"; cmd_n += 1 }
+    on key "alt+up", "shift+k" { cmd = "up"; cmd_n += 1 }
+    on key "alt+down", "shift+j" { cmd = "down"; cmd_n += 1 }
+    on key "left", "h" { cmd = "fold"; cmd_n += 1 }
+    on key "right", "l" { cmd = "unfold"; cmd_n += 1 }
+    on key "shift+t" { cmd = "retag"; cmd_n += 1 }
+    on key "/", "f" { cmd = "find"; cmd_n += 1 }
+    on key "tab" { cmd = "next_view"; cmd_n += 1 }
+    on key "shift+tab" { cmd = "prev_view"; cmd_n += 1 }
+    on key "1" { view = views.skip(0).first ?? view }
+    on key "2" { view = views.skip(1).first ?? view }
+    on key "3" { view = views.skip(2).first ?? view }
+    on key "4" { view = views.skip(3).first ?? view }
+    on key "5" { view = views.skip(4).first ?? view }
+    on key "6" { view = views.skip(5).first ?? view }
+    on key "7" { view = views.skip(6).first ?? view }
+    on key "8" { view = views.skip(7).first ?? view }
+    on key "9" { view = views.skip(8).first ?? view }
+    on key "0" { view = "archive" }
+    on key "q" { cmd = "close"; cmd_n += 1 }
+    on key "esc" { cmd = "esc"; cmd_n += 1 }
+  }
+  when typing != off {
+    on key "enter" { cmd = "commit"; cmd_n += 1 }
+    on key "esc" { cmd = "cancel"; cmd_n += 1 }
+  }
+
+  row { grow: 1; align: stretch
+    TodoSide {}
+    col { grow: 1; width: 0
+      TodoHead {}
+      // the line over the list: what is being typed, and what it will do; idle, a click to add
+      row { height: 40; shrink: 0; margin: 0, 12, 6; pad: 0, 12; gap: 8; align: center; radius: 8
+        bg: $fg.alpha(0.04); border: 1, (typing != off ? $accent.alpha(0.35) : $fg.alpha(0.08)) ~ 120ms
+        text bar_glyph() { font: "Material Symbols Rounded" 17; width: 18; shrink: 0; color: typing != off ? $accent : $fg.alpha(0.5) }
+        if typing == finding {
+          input { text: <-> filter; focus: true; nav: results; grow: 1; color: $fg; placeholder: bar_hint() }
+        } else if typing != off {
+          input { text: <-> entry; focus: true; grow: 1; color: $fg; placeholder: bar_hint() }
+          if said != "" && entry.trim() != "" {
+            text said { color: said.starts_with("not understood") ? $red : $fg.alpha(0.5); font: sans 12px 500; shrink: 1; ellipsis: end; max_width: 320 }
+          }
+        } else {
+          row { id: b; grow: 1; height: 40; align: center; cursor: pointer
+            on click { cmd = in_archive ? "find" : "add"; cmd_n += 1 }
+            text in_archive ? "Find in the archive" : "Add a task" { color: $fg.alpha(b.hover ? 0.6 : 0.4) }
+          }
+          Cap in_archive ? "/" : "a"
+        }
+      }
+      // the list, the selection a wash of the accent gliding under it, as Upkeep's
+      stack { grow: 1; height: 0; clip: true
+        stack { height: row_h; clip: true
+          y: (results.selected_index ?? 0) * row_h - results.scroll_y
+          opacity: results.selected_index == null || rows.len == 0 ? 0 : 1
+          bg: linear(90deg, $accent.alpha(0.22 * wash), $accent.alpha(0.175 * wash), $accent.alpha(0.135 * wash),
+            $accent.alpha(0.1 * wash), $accent.alpha(0.07 * wash), $accent.alpha(0.045 * wash),
+            $accent.alpha(0.025 * wash), $accent.alpha(0.01 * wash), $accent.alpha(0))
+          box { width: 3; height: row_h; bg: $accent; shadow: 0 0 12px $accent.alpha(0.55) }
+        }
+        list { id: results; selected_index: 0; focus: typing == off
+          for r in rows key r.key {
+            if r.step < 0 { TaskRow r.task } else { StepRow r }
+          }
+        }
+        if rows.len == 0 { TodoEmpty {} }
+      }
+      TodoFoot {}
+    }
+    TodoPane cur_task
+  }
+}
+
+// --- the window's parts ----------------------------------------------------------------
+
+// the views, each with what is open in it; the tags, each in its colour
+component TodoSide {
+  col { width: 200; shrink: 0; pad: 14, 8, 10, 10; gap: 2
+    row { height: 34; gap: 8; align: center; pad: 0, 10; margin: 0, 0, 8
+      text "checklist" { font: "Material Symbols Rounded" 20; color: $accent; width: 22; shrink: 0 }
+      text "Todo" { color: $fg; font: sans 15px 600 }
+    }
+    ViewRow "today" { n: late_n + due_n; hot: late_n > 0 }
+    ViewRow "upcoming" { n: book.tasks.count(t => t.done == "" && t.due != "") }
+    ViewRow "all" { n: open_n }
+    if book.tags.len > 0 {
+      text "TAGS" { color: $fg.alpha(0.4); font: sans 10px 700; margin: 14, 0, 4, 10 }
+    }
+    scroll { grow: 1; height: 0
+      col { gap: 2
+        for g in book.tags key g.name { ViewRow ("#" + g.name) { n: view_n("#" + g.name) } }
+      }
+    }
+    ViewRow "archive" { n: history.tasks.len }
+  }
+}
+
+component ViewRow(v: text, n: int = 0, hot: bool = false) {
+  let on = at_view == v
+  row { id: c; height: 32; pad: 0, 10; gap: 9; radius: 8; align: center; shrink: 0; cursor: pointer
+    bg: (on ? $accent.alpha(0.15) : c.hover ? $fg.alpha(0.06) : $fg.alpha(0)) ~ 120ms
+    on click { view = v }
+    if v.starts_with("#") {
+      box { width: 18; shrink: 0; align: center; justify: center
+        box { width: 10; height: 10; radius: full; bg: tag_col(v.slice(1)) }
+      }
+    } else {
+      text view_glyph(v) { font: "Material Symbols Rounded" 17; width: 18; shrink: 0; color: on ? $accent : $fg.alpha(0.6) }
+    }
+    text view_title(v) { color: on ? $accent : $fg.alpha(0.85); font: sans 13px 600; grow: 1; ellipsis: end }
+    if n > 0 {
+      text num(n, 0) { font: mono 11px 700; shrink: 0; roll: true; color: hot ? island.warn : $fg.alpha(0.45) }
+    }
+  }
+}
+
+// the view's name and what it holds; the filter, a click clearing it
+component TodoHead {
+  row { height: 52; shrink: 0; pad: 0, 16; gap: 10; align: center
+    text view_title(at_view) { font: sans 18px 650; shrink: 0; color: tag_view != "" ? tag_col(tag_view) : $fg }
+    text head_note() { color: $fg.alpha(0.45); font: sans 12px 500; shrink: 1; ellipsis: end }
+    spacer {}
+    if filter != "" && typing != finding {
+      row { id: f; gap: 6; pad: 4, 10; radius: full; shrink: 0; align: center; cursor: pointer
+        bg: (f.hover ? $fg.alpha(0.12) : $fg.alpha(0.06)) ~ instant
+        on click { filter = "" }
+        text "search" { font: "Material Symbols Rounded" 14; color: $fg.alpha(0.6) }
+        text filter { color: $fg.alpha(0.8); font: sans 12px 600; max_width: 200; ellipsis: end }
+        text "close" { font: "Material Symbols Rounded" 14; color: $fg.alpha(0.5) }
+      }
+    }
+  }
+}
+fn head_note() -> text {
+  let n = shown.len
+  in_archive ? join("  ·  ", num(n - shown.count(t => t.dropped), 0) + " done", shown.any(t => t.dropped) ? num(shown.count(t => t.dropped), 0) + " dropped" : null)
+    : join("  ·  ", num(shown.count(t => t.done == ""), 0) + " open",
+      shown.any(t => t.done == "" && t.due != "" && day_n(t.due) < today_d) ? num(shown.count(t => t.done == "" && t.due != "" && day_n(t.due) < today_d), 0) + " overdue" : null,
+      by_date ? "by date" : null)
+}
+
+// a task: its tag's stripe, its box, a high one's mark, its name and tags, and at the
+// end its steps done, a note's and a repeat's marks, and when it is due (red overdue,
+// orange today); archived, whether it was done or dropped, and when
+component TaskRow(t: Task) {
+  let done = t.done != ""
+  let late = !done && t.due != "" && day_n(t.due) < today_d
+  let now = !done && t.due != "" && day_n(t.due) == today_d
+  Row {
+    box { width: 3; height: 18; radius: full; shrink: 0; bg: t.tags.len > 0 ? tag_col(t.tags.first ?? "") : $fg.alpha(0) }
+    text in_archive ? (t.dropped ? "cancel" : "check_circle") : done ? "check_box" : "check_box_outline_blank" {
+      width: 20; shrink: 0; font: "Material Symbols Rounded" 18; cursor: pointer
+      color: in_archive ? (t.dropped ? $fg.alpha(0.35) : $green.alpha(0.8)) : done ? $green : $fg.alpha(0.4)
+      on click {
+        if !in_archive { book.tasks = book.tasks.map(x => x.id != t.id ? x : with_done(x, x.done == "" ? clock.format("%F %H:%M") : "", false)) }
+      }
+    }
+    if t.pri == high && !done && !in_archive {
+      text "priority_high" { font: "Material Symbols Rounded" 16; color: $red; width: 12; shrink: 0 }
+    }
+    text t.title { shrink: 1; ellipsis: end
+      color: done || in_archive ? $fg.alpha(0.4) : t.pri == low ? $fg.alpha(0.6) : $fg }
+    for g in t.tags.take(3) key g { TagChip g }
+    spacer {}
+    if t.steps.len > 0 { Num num(t.steps.count(s => s.done), 0) + "/" + num(t.steps.len, 0) }
+    if t.notes.len > 0 { text "notes" { font: "Material Symbols Rounded" 15; color: $fg.alpha(0.4); shrink: 0 } }
+    if t.every != never { text "repeat" { font: "Material Symbols Rounded" 15; color: $fg.alpha(0.4); shrink: 0 } }
+    if in_archive {
+      Num at_text(t.done)
+    } else if t.due != "" {
+      text due_text(t.due) { font: mono 12px 600; shrink: 0
+        color: done ? $fg.alpha(0.35) : late ? $red : now ? island.warn : $fg.alpha(0.5) }
+    }
+  }
+}
+
+// a step, under its task
+component StepRow(r: TodoRow) {
+  let s = r.task.steps.skip(r.step).first ?? Step(text: "", done: false)
+  Row {
+    box { width: 25; shrink: 0 }
+    text s.done ? "check_box" : "check_box_outline_blank" { width: 18; shrink: 0; font: "Material Symbols Rounded" 16; cursor: pointer
+      color: s.done ? $green : $fg.alpha(0.35)
+      on click { book.tasks = book.tasks.map(x => x.id != r.task.id ? x : with_steps(x, toggled(x.steps, r.step))) }
+    }
+    text s.text { color: s.done ? $fg.alpha(0.4) : $fg.alpha(0.8); font: sans 13px 500; shrink: 1; ellipsis: end }
+  }
+}
+
+component TagChip(name: text) {
+  row { gap: 5; align: center; shrink: 0; height: 18; pad: 0, 7; radius: full; bg: tag_col(name).alpha(0.14)
+    box { width: 6; height: 6; radius: full; bg: tag_col(name) }
+    text name { color: tag_col(name); font: sans 11px 600 }
+  }
+}
+
+// what an empty view says
+component TodoEmpty {
+  col { justify: center; align: center; gap: 10; hit: none
+    text filter != "" ? "search_off" : in_archive ? "inventory_2" : "task_alt" { font: "Material Symbols Rounded" 40; color: $fg.alpha(0.25) }
+    text empty_says() { color: $fg.alpha(0.5); align: center; max_width: 420; max_lines: 3 }
+  }
+}
+fn empty_says() -> text {
+  filter != "" ? "Nothing here has \"" + filter + "\""
+    : in_archive ? "Nothing archived yet: what you check off comes here"
+    : at_view == "today" ? "Nothing due today\na adds a task due today"
+    : at_view == "upcoming" ? "Nothing has a date\nd gives a task one"
+    : tag_view != "" ? "Nothing tagged " + tag_view + "\na adds one here, Del removes the tag"
+    : "Nothing to do\na adds a task"
+}
+
+// a note, and a step, with its place among the task's
+type NoteAt { i: int; line: text }
+let no_notes: [NoteAt] = []
+fn notes_at(ns: [text]) -> [NoteAt] { ns.reduce(no_notes, (acc, n) => acc + [NoteAt(i: acc.len, line: n)]) }
+type StepAt { i: int; step: Step }
+let no_step_at: [StepAt] = []
+fn steps_at(ss: [Step]) -> [StepAt] { ss.reduce(no_step_at, (acc, x) => acc + [StepAt(i: acc.len, step: x)]) }
+
+// the task selected, whole: its tags, dates, repeat, steps (the archive's, which the
+// list doesn't show) and notes; a click on a note changes it
+component TodoPane(t: Task?) {
+  col { width: 340; shrink: 0; margin: 10, 12, 10, 0; pad: 18, 20; gap: 10; clip: true
+    radius: 10; bg: $surface_low; border: 1, $fg.alpha(0.05)
+    if t == null {
+      spacer {}
+      text "checklist" { font: "Material Symbols Rounded" 44; color: $fg.alpha(0.2); align: center }
+      text "Nothing selected" { color: $fg.alpha(0.5); align: center }
+      spacer {}
+    } else {
+      let tk = t ?? no_task
+      let late = tk.done == "" && tk.due != "" && day_n(tk.due) < today_d
+      Caption join(" · ", in_archive ? (tk.dropped ? "dropped" : "done") : tk.done != "" ? "done: to the archive in a moment" : late ? "overdue" : null,
+        pri_text(tk.pri) != "" ? pri_text(tk.pri) : null)
+      Title tk.title
+      if tk.tags.len > 0 {
+        row { gap: 6; wrap: true
+          for g in tk.tags key g { TagChip g }
+        }
+      }
+      col { gap: 7; margin: 4, 0, 0
+        Fact "Due" { v: due_long(tk.due) + (late ? " (overdue)" : "") }
+        Fact "Repeats" { v: every_text(tk.every) }
+        Fact "Steps" { v: tk.steps.len > 0 ? num(tk.steps.count(s => s.done), 0) + " of " + num(tk.steps.len, 0) + " done" : "" }
+        Fact "Added" { v: at_text(tk.added) }
+        Fact (tk.dropped ? "Dropped" : "Done") { v: at_text(tk.done) }
+      }
+      if in_archive && tk.steps.len > 0 {
+        col { gap: 4; margin: 4, 0, 0
+          for s in steps_at(tk.steps) key s.i {
+            row { gap: 6; align: center
+              text s.step.done ? "check_box" : "check_box_outline_blank" { font: "Material Symbols Rounded" 15; shrink: 0; color: s.step.done ? $green : $fg.alpha(0.35) }
+              text s.step.text { color: $fg.alpha(0.7); font: sans 12px 500; ellipsis: end }
+            }
+          }
+        }
+      }
+      if tk.notes.len > 0 {
+        text "NOTES" { color: $fg.alpha(0.45); font: sans 11px 600; margin: 8, 0, 0 }
+        scroll { grow: 1; height: 0
+          col { gap: 6
+            for n in notes_at(tk.notes) key n.i {
+              text n.line { id: nl; color: $fg.alpha(nl.hover && !in_archive ? 1.0 : 0.8); font: sans 13px 450; cursor: in_archive ? default : pointer
+                pad: 6, 8; radius: 6; bg: (nl.hover && !in_archive ? $fg.alpha(0.06) : $fg.alpha(0.03)) ~ 120ms
+                on click { if !in_archive { typing = noting; note_at = n.i; entry = n.line } }
+              }
+            }
+          }
+        }
+      } else {
+        spacer {}
+      }
+    }
+  }
+}
+
+// the keys there are where the selection is, each a click too; and what the window has to say
+component TodoFoot {
+  col { shrink: 0; pad: 4, 8, 8; gap: 4
+    row { gap: 4; wrap: true; align: center
+      if typing != off {
+        TodoKey "Enter" { what: typing == finding ? "keep" : typing == adding || typing == stepping || (typing == noting && note_at < 0) ? "add, then the next" : "done"; does: "commit" }
+        TodoKey "Esc" { what: "cancel"; does: "cancel" }
+      } else if in_archive {
+        TodoKey "Space" { what: "put back"; does: "check" }
+        TodoKey "Del" { what: "delete"; does: "delete" }
+        TodoKey "/" { what: "find"; does: "find" }
+      } else {
+        TodoKey "a" { what: "add"; does: "add" }
+        TodoKey "Space" { what: cstep >= 0 ? "check step" : "check off"; does: "check" }
+        TodoKey "e" { what: "rename"; does: "name" }
+        TodoKey "s" { what: "step"; does: "step" }
+        if cstep < 0 {
+          TodoKey "n" { what: "note"; does: "note" }
+          TodoKey "d" { what: "date"; does: "date" }
+          TodoKey "t" { what: "tags"; does: "tags" }
+          TodoKey "p" { what: "priority"; does: "pri" }
+          TodoKey "r" { what: "repeat"; does: "repeat" }
+          TodoKey "c" { what: "colour"; does: "hue" }
+          TodoKey "x" { what: "archive"; does: "drop" }
+        }
+        TodoKey "Del" { what: "delete"; does: "delete" }
+        if !by_date || cstep >= 0 { TodoKey "Alt ↑ ↓" { what: "move" } }
+        TodoKey "← →" { what: "fold" }
+        TodoKey "/" { what: "find"; does: "find" }
+        if tag_view != "" { TodoKey "T" { what: "rename tag"; does: "retag" } }
+      }
+      if typing == off {
+        TodoKey "Tab" { what: "next view"; does: "next_view" }
+        TodoKey "q" { what: "close"; does: "close" }
+      }
+    }
+    row { height: 18; gap: 8; align: center; pad: 0, 6
+      if msg != "" {
+        text msg { color: msg_bad ? $red : $green; font: sans 12px 600; ellipsis: end; shrink: 1 }
+      } else {
+        text join("  ·  ", num(open_n, 0) + " open", late_n > 0 ? num(late_n, 0) + " overdue" : null, due_n > 0 ? num(due_n, 0) + " due today" : null,
+          num(history.tasks.count(t => !t.dropped && t.done.starts_with(today_s)), 0) + " done today") {
+          color: $fg.alpha(0.5); font: sans 12px 500; ellipsis: end; shrink: 1 }
+      }
+    }
+  }
+}
+
+// a key and what it does, a click doing it too where it does something
+component TodoKey(key: text, what: text, does: text = "") {
+  row { id: d; gap: 5; pad: 3, 6; radius: 6; shrink: 0; align: center
+    cursor: does != "" ? pointer : default
+    bg: (does != "" && d.hover ? $fg.alpha(0.07) : $fg.alpha(0)) ~ 120ms
+    on click { if does != "" { cmd = does; cmd_n += 1 } }
+    Cap key
+    text what { font: sans 11px 500; color: $fg.alpha(does != "" && d.hover ? 0.8 : 0.5) }
+  }
+}
