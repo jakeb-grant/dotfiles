@@ -247,6 +247,7 @@ on change want after 1s { want = "" }    // one that never came (a task added ou
 on change del_armed after 3s { del_armed = "" }
 on change at_view { filter = ""; if typing == finding || typing == retagging { typing = off } }
 on change open { if !open { typing = off; entry = "" } }
+on change cid { if typing != off && typing != adding && typing != finding { typing = off; entry = ""; note_at = -1 } }
 
 // a date line's words each a date (`@`), unless a repeat (`~`)
 fn date_line(e: text) -> text {
@@ -260,7 +261,7 @@ fn bar_glyph() -> text {
     dating => "event"
     tagging => "label"
     stepping => "subdirectory_arrow_right"
-    noting => "notes"
+    noting => "add"
     retagging => "label"
     finding => "search"
   }
@@ -282,6 +283,8 @@ fn bar_hint() -> text {
   h
 }
 
+// the line over the list is typing (a note is written in the pane)
+let bar_on = typing != off && typing != noting
 // what a line will do, said beside it as it is typed
 let said = typing == adding || typing == naming || typing == dating ? parsed_text(parsed(typing == dating ? date_line(entry) : entry)) : ""
 
@@ -540,11 +543,11 @@ window Todo {
       TodoHead {}
       // the line over the list: what is being typed, and what it will do; idle, a click to add
       row { height: 40; shrink: 0; margin: 0, 12, 6; pad: 0, 12; gap: 8; align: center; radius: 8
-        bg: $fg.alpha(0.04); border: 1, (typing != off ? $accent.alpha(0.35) : $fg.alpha(0.08)) ~ 120ms
-        text bar_glyph() { font: "Material Symbols Rounded" 17; width: 18; shrink: 0; color: typing != off ? $accent : $fg.alpha(0.5) }
+        bg: $fg.alpha(0.04); border: 1, (bar_on ? $accent.alpha(0.35) : $fg.alpha(0.08)) ~ 120ms
+        text bar_glyph() { font: "Material Symbols Rounded" 17; width: 18; shrink: 0; color: bar_on ? $accent : $fg.alpha(0.5) }
         if typing == finding {
           input { text: <-> filter; focus: true; nav: results; grow: 1; color: $fg; placeholder: bar_hint() }
-        } else if typing != off {
+        } else if bar_on {
           input { text: <-> entry; focus: true; grow: 1; color: $fg; placeholder: bar_hint() }
           if said != "" && entry.trim() != "" {
             text said { color: said.starts_with("not understood") ? $red : $fg.alpha(0.5); font: sans 12px 500; shrink: 1; ellipsis: end; max_width: 320 }
@@ -765,14 +768,39 @@ component TodoPane(t: Task?) {
           }
         }
       }
-      if tk.notes.len > 0 {
-        text "NOTES" { color: $fg.alpha(0.45); font: sans 11px 600; margin: 8, 0, 0 }
-        scroll { grow: 1; height: 0
+      // its notes, written here: each Enter adds one as a paragraph and opens the next; a
+      // click on one changes it in place (emptied, it goes)
+      if !in_archive || tk.notes.len > 0 {
+        row { gap: 8; align: center; margin: 8, 0, 0
+          text "NOTES" { color: $fg.alpha(0.45); font: sans 11px 600 }
+          if tk.notes.len > 0 { text num(tk.notes.len, 0) { color: $fg.alpha(0.35); font: mono 10px 700 } }
+        }
+        scroll { id: notes_box; grow: 1; height: 0
+          on change tk.notes.len { if typing == noting && note_at < 0 { notes_box.scroll_to(100000) } }
           col { gap: 6
             for n in notes_at(tk.notes) key n.i {
-              text n.line { id: nl; color: $fg.alpha(nl.hover && !in_archive ? 1.0 : 0.8); font: sans 13px 450; cursor: in_archive ? default : pointer
-                pad: 6, 8; radius: 6; bg: (nl.hover && !in_archive ? $fg.alpha(0.06) : $fg.alpha(0.03)) ~ 120ms
-                on click { if !in_archive { typing = noting; note_at = n.i; entry = n.line } }
+              if typing == noting && note_at == n.i {
+                input { text: <-> entry; focus: true; color: $fg; font: sans 13px 450; pad: 6, 8; radius: 6
+                  bg: $fg.alpha(0.06); border: 1, $accent.alpha(0.35); placeholder: "Emptied, the note goes" }
+              } else {
+                text n.line { id: nl; color: $fg.alpha(nl.hover && !in_archive ? 1.0 : 0.8); font: sans 13px 450; cursor: in_archive ? default : pointer
+                  pad: 6, 8; radius: 6; bg: (nl.hover && !in_archive ? $fg.alpha(0.06) : $fg.alpha(0.03)) ~ 120ms
+                  on click { if !in_archive { typing = noting; note_at = n.i; entry = n.line } }
+                }
+              }
+            }
+            if !in_archive {
+              if typing == noting && note_at < 0 {
+                input { text: <-> entry; focus: true; color: $fg; font: sans 13px 450; pad: 6, 8; radius: 6
+                  bg: $fg.alpha(0.06); border: 1, $accent.alpha(0.35); placeholder: "Write a note: Enter adds it, Esc stops" }
+              } else {
+                row { id: an; gap: 8; pad: 6, 8; radius: 6; align: center; cursor: pointer
+                  bg: (an.hover ? $fg.alpha(0.06) : $fg.alpha(0)) ~ 120ms
+                  on click { typing = noting; note_at = -1; entry = "" }
+                  text "edit_note" { font: "Material Symbols Rounded" 15; width: 16; shrink: 0; color: $fg.alpha(0.45) }
+                  text tk.notes.len == 0 ? "Add notes or details" : "Add a note" { color: $fg.alpha(an.hover ? 0.7 : 0.45); font: sans 13px 450; grow: 1 }
+                  Cap "n"
+                }
               }
             }
           }
@@ -801,7 +829,7 @@ component TodoFoot {
         TodoKey "e" { what: "rename"; does: "name" }
         TodoKey "s" { what: "step"; does: "step" }
         if cstep < 0 {
-          TodoKey "n" { what: "note"; does: "note" }
+          TodoKey "n" { what: "notes"; does: "note" }
           TodoKey "d" { what: "date"; does: "date" }
           TodoKey "t" { what: "tags"; does: "tags" }
           TodoKey "p" { what: "priority"; does: "pri" }

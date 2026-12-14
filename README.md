@@ -51,6 +51,7 @@ Install notes:
 dot_config/
 ├── hypr/               # Hyprland window manager + hypridle + hyprlock (fallback)
 ├── strand/             # Desktop shell (Strand)
+│   ├── icons/              # Icons for its own windows, found by app id (Todo's)
 │   ├── island.strand       # The island: workspaces, status, clock, OSD, polkit prompt
 │   ├── launcher.strand     # Launcher: apps, Wi-Fi, Bluetooth, sound, media, tray, power…
 │   ├── launcher/           # Its pages with files of their own: themes and wallpapers,
